@@ -18,3 +18,6 @@
 - **Type hints**: Use strict typing, compact nullable syntax `?Type`
 - **PHPDoc**: Left-aligned, no empty returns, ordered tags
 - **Variables**: No yoda conditions (`$var === 'value'` not `'value' === $var`)
+
+## Pull Requests and Issues
+- Follow [AI_POLICY.md](AI_POLICY.md) when preparing a pull request or issue for this repository.

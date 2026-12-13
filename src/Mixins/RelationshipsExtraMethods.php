@@ -15,7 +15,6 @@ use Illuminate\Database\Eloquent\Relations\MorphToMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Database\MySqlConnection;
-use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Str;
 use Kirschbaum\PowerJoins\PowerJoinClause;
 use Kirschbaum\PowerJoins\StaticCache;
@@ -564,7 +563,7 @@ class RelationshipsExtraMethods
      */
     public function countConditionBindings()
     {
-        return function (QueryBuilder $query, array $condition): int {
+        return function ($query, array $condition): int {
             $conditionQuery = $query->newQuery();
             $conditionQuery->wheres = [$condition];
 

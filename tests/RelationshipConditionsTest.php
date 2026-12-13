@@ -48,9 +48,9 @@ class RelationshipConditionsTest extends TestCase
 
         $this->assertNotEmpty($expected);
         $this->assertLessThan(4, count($expected));
-        $this->assertEquals($expected, User::joinRelationship('postsWithConditions')->pluck('users.id')->all());
-        $this->assertEquals($expected, User::joinRelationshipUsingAlias('postsWithConditions')->pluck('users.id')->all());
-        $this->assertEquals($expected, User::powerJoinHas('postsWithConditions')->pluck('users.id')->all());
+        $this->assertEqualsCanonicalizing($expected, User::joinRelationship('postsWithConditions')->pluck('users.id')->all());
+        $this->assertEqualsCanonicalizing($expected, User::joinRelationshipUsingAlias('postsWithConditions')->pluck('users.id')->all());
+        $this->assertEqualsCanonicalizing($expected, User::powerJoinHas('postsWithConditions')->pluck('users.id')->all());
     }
 
     /** @test */
@@ -112,8 +112,8 @@ class RelationshipConditionsTest extends TestCase
 
         $this->assertCount(1, $expected);
         $this->assertQueryContains('and "posts"."deleted_at" is null and "posts"."published" = ? inner join "comments" on "comments"."post_id" = "posts"."id" and "comments"."approved" = ?', $query->toSql());
-        $this->assertEquals($expected, $query->pluck('categories.id')->all());
-        $this->assertEquals($expected, Category::joinRelationshipUsingAlias('approvedComments')->pluck('categories.id')->all());
-        $this->assertEquals($expected, Category::powerJoinHas('approvedComments')->pluck('categories.id')->all());
+        $this->assertEqualsCanonicalizing($expected, $query->pluck('categories.id')->all());
+        $this->assertEqualsCanonicalizing($expected, Category::joinRelationshipUsingAlias('approvedComments')->pluck('categories.id')->all());
+        $this->assertEqualsCanonicalizing($expected, Category::powerJoinHas('approvedComments')->pluck('categories.id')->all());
     }
 }

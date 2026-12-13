@@ -121,7 +121,7 @@ class JoinRelationshipExtraConditionsTest extends TestCase
         );
 
         $this->assertQueryContains(
-            'and "city" is not null',
+            'and "user_profiles"."city" is not null',
             $query
         );
     }
@@ -180,7 +180,7 @@ class JoinRelationshipExtraConditionsTest extends TestCase
         $this->assertCount(1, $posts);
 
         $this->assertQueryContains(
-            'inner join "images" on "images"."imageable_id" = "posts"."id" and "images"."imageable_type" = ? and "cover" = ?',
+            'inner join "images" on "images"."imageable_id" = "posts"."id" and "images"."imageable_type" = ? and "images"."cover" = ?',
             $query
         );
     }
@@ -271,7 +271,7 @@ class JoinRelationshipExtraConditionsTest extends TestCase
         User::joinRelationship('publishedOrReviewedPosts')->get();
 
         $this->assertQueryContains(
-            'inner join "posts" on "posts"."user_id" = "users"."id" and "posts"."deleted_at" is null and ("published" = ? or "reviewed" = ?)',
+            'inner join "posts" on "posts"."user_id" = "users"."id" and "posts"."deleted_at" is null and ("posts"."published" = ? or "posts"."reviewed" = ?)',
             $query
         );
     }

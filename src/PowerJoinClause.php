@@ -189,7 +189,10 @@ class PowerJoinClause extends JoinClause
 
     public function newQuery(): self
     {
-        return new static($this->newParentQuery(), $this->type, $this->table, $this->model); // <-- The model param is needed
+        $query = new static($this->newParentQuery(), $this->type, $this->tableName, $this->model); // <-- The model param is needed
+        $query->alias = $this->alias;
+
+        return $query;
     }
 
     /**
@@ -206,21 +209,18 @@ class PowerJoinClause extends JoinClause
 
     public function where($column, $operator = null, $value = null, $boolean = 'and'): self
     {
-        if ($this->alias && is_string($column) && Str::startsWith($column, "{$this->alias}.")) {
-            return parent::where($column, $operator, $value, $boolean);
-        }
-
-        if ($this->alias && is_string($column) && Str::contains($column, $this->tableName)) {
-            $column = str_replace("{$this->tableName}.", "{$this->alias}.", $column);
-        } elseif ($this->alias && !is_callable($column)) {
-            $column = $this->alias.'.'.$column;
-        }
-
-        if (is_callable($column)) {
-            $query = new self($this, $this->type, $this->table, $this->model);
+        // Strings are always columns, even if there is a function with the same name.
+        if (!is_string($column) && is_callable($column)) {
+            $query = $this->newQuery();
             $column($query);
 
-            return $this->addNestedWhereQuery($query);
+            return $this->addNestedWhereQuery($query, $boolean);
+        }
+
+        if ($this->alias && is_string($column)) {
+            $column = Str::startsWith($column, "{$this->tableName}.")
+                ? Str::replaceFirst($this->tableName, $this->alias, $column)
+                : $this->qualifyColumn($column);
         }
 
         return parent::where($column, $operator, $value, $boolean);

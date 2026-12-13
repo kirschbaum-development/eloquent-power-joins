@@ -53,6 +53,25 @@ class JoinRelationshipUsingAliasTest extends TestCase
     /**
      * @test
      */
+    public function test_joining_has_many_to_the_same_table_using_aliases()
+    {
+        $category = factory(Category::class)->state('with:parent')->create();
+
+        $query = Category::joinRelationship('children', function (PowerJoinClause $join) {
+            $join->as('child');
+        });
+
+        $this->assertQueryContains(
+            'inner join "categories" as "child" on "child"."parent_id" = "categories"."id"',
+            $query->toSql()
+        );
+        $this->assertEquals([$category->parent_id], $query->pluck('categories.id')->all());
+        $this->assertEquals([$category->parent_id], Category::joinRelationshipUsingAlias('children')->pluck('categories.id')->all());
+    }
+
+    /**
+     * @test
+     */
     public function test_joining_the_same_table_twice_using_alias_with_join_as()
     {
         $category = factory(Category::class)->state('with:parent')->create();

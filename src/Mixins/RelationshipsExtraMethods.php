@@ -181,7 +181,7 @@ class RelationshipsExtraMethods
                     "{$joinedTable}.{$this->getForeignPivotKeyName()}",
                     '=',
                     "{$parentTable}.{$this->parentKey}"
-                );
+                )->where("{$joinedTable}.{$this->getMorphType()}", '=', $this->getMorphClass());
 
                 // applying any extra conditions to the belongs to many relationship
                 if ($disableExtraConditions === false) {
@@ -199,7 +199,7 @@ class RelationshipsExtraMethods
                 }
 
                 $join->on(
-                    "{$this->getModel()->getTable()}.{$this->getModel()->getKeyName()}",
+                    "{$this->getModel()->getTable()}.{$this->getRelatedKeyName()}",
                     '=',
                     "{$joinedTable}.{$this->getRelatedPivotKeyName()}"
                 );
@@ -587,6 +587,10 @@ class RelationshipsExtraMethods
 
             if ($this instanceof HasManyThrough || $this instanceof HasOneThrough) {
                 return $this->getQualifiedFirstKeyName();
+            }
+
+            if ($this instanceof MorphToMany) {
+                return [$this->qualifyPivotColumn($this->getMorphType()), $this->getExistenceCompareKey()];
             }
 
             if ($this instanceof BelongsToMany) {

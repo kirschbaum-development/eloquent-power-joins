@@ -213,6 +213,15 @@ class JoinRelationshipExtraConditionsTest extends TestCase
     }
 
     /** @test */
+    public function test_morph_to_many_with_custom_related_key()
+    {
+        $this->assertQueryContains(
+            'inner join "tags" on "tags"."name" = "taggables"."tag_name"',
+            Post::joinRelationship('tagsByName')->toSql()
+        );
+    }
+
+    /** @test */
     public function test_count_in_morph_to_many_left_join()
     {
         $tag = factory(Tag::class)->create();

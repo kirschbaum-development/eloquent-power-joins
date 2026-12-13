@@ -562,7 +562,7 @@ class JoinRelationship
                 $relation = $this->getRelationWithoutConstraintsProxy($relation);
             }
 
-            $relation->performJoinForEloquentPowerJoins($this, 'leftPowerJoin', $callback, morphable: $morphable, hasCheck: true);
+            $relation->performJoinForEloquentPowerJoins($this, 'leftPowerJoin', $callback, morphable: $morphable);
             $relation->performHavingForEloquentPowerJoins($this, $operator, $count, morphable: $morphable);
 
             return $this;

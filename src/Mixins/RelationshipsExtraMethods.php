@@ -14,7 +14,6 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\Relations\MorphToMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
-use Illuminate\Database\MySqlConnection;
 use Illuminate\Support\Str;
 use Kirschbaum\PowerJoins\PowerJoinClause;
 use Kirschbaum\PowerJoins\StaticCache;
@@ -57,12 +56,12 @@ class RelationshipsExtraMethods
      */
     public function performJoinForEloquentPowerJoins()
     {
-        return function ($builder, $joinType = 'leftJoin', $callback = null, $alias = null, bool $disableExtraConditions = false, ?string $morphable = null, bool $hasCheck = false) {
+        return function ($builder, $joinType = 'leftJoin', $callback = null, $alias = null, bool $disableExtraConditions = false, ?string $morphable = null) {
             return match (true) {
                 $this instanceof MorphToMany => $this->performJoinForEloquentPowerJoinsForMorphToMany($builder, $joinType, $callback, $alias, $disableExtraConditions),
                 $this instanceof BelongsToMany => $this->performJoinForEloquentPowerJoinsForBelongsToMany($builder, $joinType, $callback, $alias, $disableExtraConditions),
                 $this instanceof MorphOneOrMany => $this->performJoinForEloquentPowerJoinsForMorph($builder, $joinType, $callback, $alias, $disableExtraConditions),
-                $this instanceof HasMany || $this instanceof HasOne => $this->performJoinForEloquentPowerJoinsForHasMany($builder, $joinType, $callback, $alias, $disableExtraConditions, $hasCheck),
+                $this instanceof HasMany || $this instanceof HasOne => $this->performJoinForEloquentPowerJoinsForHasMany($builder, $joinType, $callback, $alias, $disableExtraConditions),
                 $this instanceof HasManyThrough || $this instanceof HasOneThrough => $this->performJoinForEloquentPowerJoinsForHasManyThrough($builder, $joinType, $callback, $alias, $disableExtraConditions),
                 $this instanceof MorphTo => $this->performJoinForEloquentPowerJoinsForMorphTo($builder, $joinType, $callback, $alias, $disableExtraConditions, $morphable),
                 default => $this->performJoinForEloquentPowerJoinsForBelongsTo($builder, $joinType, $callback, $alias, $disableExtraConditions),
@@ -247,6 +246,8 @@ class RelationshipsExtraMethods
                 if ($callback && is_callable($callback)) {
                     $callback($join);
                 }
+
+                $this->applyOneOfManyCondition($join, $parentTable, $disableExtraConditions);
             }, $this->getModel());
 
             return $this;
@@ -291,58 +292,9 @@ class RelationshipsExtraMethods
      */
     protected function performJoinForEloquentPowerJoinsForHasMany()
     {
-        return function ($builder, $joinType, $callback = null, $alias = null, bool $disableExtraConditions = false, bool $hasCheck = false) {
-            $joinedModel = $this->query->getModel();
-            $joinedTable = $alias ?: $joinedModel->getTable();
+        return function ($builder, $joinType, $callback = null, $alias = null, bool $disableExtraConditions = false) {
+            $joinedTable = $alias ?: $this->query->getModel()->getTable();
             $parentTable = StaticCache::getTableOrAliasForModel($this->parent);
-            $isOneOfMany = method_exists($this, 'isOneOfMany') ? $this->isOneOfMany() : false;
-
-            if ($isOneOfMany && !$hasCheck) {
-                $column = $this->getOneOfManySubQuery()->getQuery()->columns[0];
-                $fkColumn = $this->getOneOfManySubQuery()->getQuery()->columns[1];
-                $localKey = $this->localKey;
-
-                $builder->where(function ($query) use ($column, $joinType, $joinedModel, $builder, $fkColumn, $parentTable, $localKey, $disableExtraConditions) {
-                    $query->whereIn($joinedModel->getQualifiedKeyName(), function ($query) use ($column, $joinedModel, $builder, $fkColumn, $parentTable, $localKey, $disableExtraConditions) {
-                        $columnValue = $column->getValue($builder->getGrammar());
-                        $direction = Str::contains($columnValue, 'min(') ? 'asc' : 'desc';
-
-                        $columnName = Str::of($columnValue)->after('(')->before(')')->__toString();
-                        $columnName = Str::replace(['"', "'", '`'], '', $columnName);
-
-                        if ($builder->getConnection() instanceof MySqlConnection) {
-                            $query->select('*')->from(function ($query) use ($joinedModel, $columnName, $fkColumn, $direction, $parentTable, $localKey, $disableExtraConditions) {
-                                $query
-                                    ->select($joinedModel->getQualifiedKeyName())
-                                    ->from($joinedModel->getTable())
-                                    ->whereColumn($fkColumn, "{$parentTable}.{$localKey}")
-                                    ->orderBy($columnName, $direction)
-                                    ->take(1);
-
-                                if ($disableExtraConditions === false && $this->usesSoftDeletes($this->query->getScopes())) {
-                                    $query->whereNull($this->query->getModel()->getDeletedAtColumn());
-                                }
-                            });
-                        } else {
-                            $query
-                                ->select($joinedModel->getQualifiedKeyName())
-                                ->distinct($columnName)
-                                ->from($joinedModel->getTable())
-                                ->whereColumn($fkColumn, "{$parentTable}.{$localKey}")
-                                ->orderBy($columnName, $direction)
-                                ->take(1);
-
-                            if ($disableExtraConditions === false && $this->usesSoftDeletes($this->query->getScopes())) {
-                                $query->whereNull($this->query->getModel()->getDeletedAtColumn());
-                            }
-                        }
-                    });
-
-                    if ($joinType === 'leftPowerJoin') {
-                        $query->orWhereRaw('1 = 1');
-                    }
-                });
-            }
 
             $builder->{$joinType}($this->query->getModel()->getTable(), function ($join) use ($callback, $joinedTable, $parentTable, $alias, $disableExtraConditions) {
                 if ($alias) {
@@ -368,7 +320,55 @@ class RelationshipsExtraMethods
                 if ($callback && is_callable($callback)) {
                     $callback($join);
                 }
+
+                $this->applyOneOfManyCondition($join, $parentTable, $disableExtraConditions);
             }, $this->query->getModel());
+        };
+    }
+
+    /**
+     * Limit the join to the row that belongs to a "one of many" relationship.
+     */
+    public function applyOneOfManyCondition()
+    {
+        return function (PowerJoinClause $join, string $parentTable, bool $disableExtraConditions = false) {
+            if (!method_exists($this, 'isOneOfMany') || !$this->isOneOfMany()) {
+                return;
+            }
+
+            $model = $this->query->getModel();
+            $foreignKey = $this->getQualifiedForeignKeyName();
+            $morphType = $this instanceof MorphOneOrMany ? $this->getQualifiedMorphType() : null;
+
+            // The query of the first aggregate, with the conditions passed to ofMany().
+            $query = $this->getOneOfManySubQuery()->getQuery()->clone();
+            $aggregate = $query->columns[0]->getValue($query->getGrammar());
+            $column = Str::between($aggregate, '(', ') as ');
+            $direction = Str::startsWith(Str::lower($aggregate), 'min(') ? 'asc' : 'desc';
+
+            // The constraints for a single parent model are the last conditions.
+            while (in_array(last($query->wheres)['column'] ?? null, array_filter([$foreignKey, $morphType]), true)) {
+                if (array_pop($query->wheres)['type'] === 'Basic') {
+                    array_pop($query->bindings['where']);
+                }
+            }
+
+            $query->groups = null;
+            $query->select($model->getQualifiedKeyName())
+                ->whereColumn($foreignKey, "{$parentTable}.{$this->localKey}")
+                ->when($morphType, fn ($query) => $query->where($morphType, $this->getMorphClass()))
+                ->orderByRaw("{$column} {$direction}")
+                ->when(
+                    $column !== $query->getGrammar()->wrap($model->getQualifiedKeyName()),
+                    fn ($query) => $query->orderBy($model->getQualifiedKeyName(), $direction)
+                )
+                ->limit(1);
+
+            if ($disableExtraConditions === false && $this->usesSoftDeletes($this->query->getScopes())) {
+                $query->whereNull($model->getQualifiedDeletedAtColumn());
+            }
+
+            $join->where($join->qualifyColumn($model->getKeyName()), '=', $query);
         };
     }
 

@@ -862,7 +862,7 @@ class JoinRelationshipTest extends TestCase
             ->first();
 
         $this->assertQueryContains(
-            'order by "comments"."votes" desc limit 1',
+            'order by "comments"."votes" desc, "comments"."id" desc limit 1',
             $bestCommentSql
         );
 
@@ -910,7 +910,7 @@ class JoinRelationshipTest extends TestCase
             ->first();
 
         $this->assertQueryContains(
-            'order by "comments"."votes" desc limit 1',
+            'order by "comments"."votes" desc, "comments"."id" desc limit 1',
             $bestCommentSql
         );
 

@@ -185,7 +185,7 @@ class JoinRelationship
 
             // Clear only the related model's alias from cache after join is performed
             if ($useAlias) {
-                unset(StaticCache::$powerJoinAliasesCache[spl_object_id($relation->getModel())]);
+                unset(StaticCache::$powerJoinAliasesCache[$relation->getModel()]);
             }
 
             return $this;

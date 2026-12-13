@@ -3,28 +3,33 @@
 namespace Kirschbaum\PowerJoins;
 
 use Illuminate\Database\Eloquent\Model;
+use WeakMap;
 
 class StaticCache
 {
     /**
-     * Cache to not join the same relationship twice.
+     * The table aliases used by the models of the current queries.
      *
-     * @var array<int, string>
+     * @var WeakMap<Model, string|array<int, string|null>>
      */
-    public static array $powerJoinAliasesCache = [];
+    public static WeakMap $powerJoinAliasesCache;
 
     public static function getTableOrAliasForModel(Model $model): string
     {
-        return static::$powerJoinAliasesCache[spl_object_id($model)] ?? $model->getTable();
+        static::$powerJoinAliasesCache ??= new WeakMap();
+
+        return static::$powerJoinAliasesCache[$model] ?? $model->getTable();
     }
 
     public static function setTableAliasForModel(Model $model, $alias): void
     {
-        static::$powerJoinAliasesCache[spl_object_id($model)] = $alias;
+        static::$powerJoinAliasesCache ??= new WeakMap();
+
+        static::$powerJoinAliasesCache[$model] = $alias;
     }
 
     public static function clear(): void
     {
-        static::$powerJoinAliasesCache = [];
+        static::$powerJoinAliasesCache = new WeakMap();
     }
 }

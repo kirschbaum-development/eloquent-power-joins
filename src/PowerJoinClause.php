@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\JoinClause;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use ReflectionClass;
@@ -111,29 +112,13 @@ class PowerJoinClause extends JoinClause
             return $this;
         }
 
-        $this->wheres = collect($this->wheres)->filter(function ($where) {
-            $whereType = $where['type'] ?? '';
-
-            if (in_array($whereType, ['Column', 'Basic'], true)) {
-                return true;
+        foreach ($this->wheres as $index => $where) {
+            if ($where['type'] === 'Column') {
+                $this->wheres[$index] = $this->useAliasInWhereColumnType($where);
+            } elseif (isset($where['column'])) {
+                $this->wheres[$index]['column'] = $this->replaceTableWithAlias($where['column']);
             }
-
-            if ($whereType === 'Null' && Str::contains($where['column'], $this->getModel()->getDeletedAtColumn())) {
-                return true;
-            }
-
-            return false;
-        })->map(function ($where) {
-            if ($where['type'] === 'Null') {
-                return $where;
-            }
-
-            $key = $this->model->getKeyName();
-            $table = $this->tableName;
-            $replaceMethod = sprintf('useAliasInWhere%sType', ucfirst($where['type']));
-
-            return $this->{$replaceMethod}($where);
-        })->toArray();
+        }
 
         return $this;
     }
@@ -160,28 +145,17 @@ class PowerJoinClause extends JoinClause
         return $where;
     }
 
-    protected function useAliasInWhereBasicType(array $where): array
+    private function replaceTableWithAlias(mixed $column): mixed
     {
-        $table = $this->tableName;
-
-        if (Str::startsWith($where['column'].'.', $this->alias.'.')) {
-            return $where;
-        }
-
-        if (Str::contains($where['column'], $table)) {
-            // if joining the same table, only replace the correct table.key pair
-            $where['column'] = str_replace($table.'.', $this->alias.'.', $where['column']);
-        } else {
-            $where['column'] = str_replace($table.'.', $this->alias.'.', $where['column']);
-        }
-
-        return $where;
+        return is_string($column) && Str::startsWith($column, "{$this->tableName}.")
+            ? Str::replaceFirst($this->tableName, $this->alias, $column)
+            : $column;
     }
 
     public function whereNull($columns, $boolean = 'and', $not = false)
     {
-        if ($this->alias && Str::contains($columns, $this->tableName)) {
-            $columns = str_replace("{$this->tableName}.", "{$this->alias}.", $columns);
+        if ($this->alias) {
+            $columns = array_map($this->replaceTableWithAlias(...), Arr::wrap($columns));
         }
 
         return parent::whereNull($columns, $boolean, $not);
@@ -189,7 +163,10 @@ class PowerJoinClause extends JoinClause
 
     public function newQuery(): self
     {
-        return new static($this->newParentQuery(), $this->type, $this->table, $this->model); // <-- The model param is needed
+        $query = new static($this->newParentQuery(), $this->type, $this->tableName, $this->model); // <-- The model param is needed
+        $query->alias = $this->alias;
+
+        return $query;
     }
 
     /**
@@ -206,21 +183,16 @@ class PowerJoinClause extends JoinClause
 
     public function where($column, $operator = null, $value = null, $boolean = 'and'): self
     {
-        if ($this->alias && is_string($column) && Str::startsWith($column, "{$this->alias}.")) {
-            return parent::where($column, $operator, $value, $boolean);
-        }
-
-        if ($this->alias && is_string($column) && Str::contains($column, $this->tableName)) {
-            $column = str_replace("{$this->tableName}.", "{$this->alias}.", $column);
-        } elseif ($this->alias && !is_callable($column)) {
-            $column = $this->alias.'.'.$column;
-        }
-
-        if (is_callable($column)) {
-            $query = new self($this, $this->type, $this->table, $this->model);
+        // Strings are always columns, even if there is a function with the same name.
+        if (!is_string($column) && is_callable($column)) {
+            $query = $this->newQuery();
             $column($query);
 
-            return $this->addNestedWhereQuery($query);
+            return $this->addNestedWhereQuery($query, $boolean);
+        }
+
+        if ($this->alias && is_string($column)) {
+            $column = $this->qualifyColumn($this->replaceTableWithAlias($column));
         }
 
         return parent::where($column, $operator, $value, $boolean);

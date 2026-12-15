@@ -213,6 +213,39 @@ class JoinRelationshipExtraConditionsTest extends TestCase
     }
 
     /** @test */
+    public function test_morph_to_many_with_custom_related_key()
+    {
+        $this->assertQueryContains(
+            'inner join "tags" on "tags"."name" = "taggables"."tag_name"',
+            Post::joinRelationship('tagsByName')->toSql()
+        );
+    }
+
+    /** @test */
+    public function test_morph_to_many_with_qualified_related_key()
+    {
+        Post::resolveRelationUsing('tagsById', fn (Post $post) => $post->morphToMany(Tag::class, 'taggable', relatedKey: 'tags.id'));
+
+        $post = factory(Post::class)->create();
+        $post->tags()->attach(factory(Tag::class)->create());
+
+        $this->assertEquals([$post->id], Post::joinRelationship('tagsById')->pluck('posts.id')->all());
+    }
+
+    /** @test */
+    public function test_morph_to_many_preserves_explicit_pivot_type_conditions()
+    {
+        Post::resolveRelationUsing('excludedTags', fn (Post $post) => $post->tags()->wherePivot('taggable_type', '!=', $post->getMorphClass()));
+
+        $post = factory(Post::class)->create();
+        $post->tags()->attach(factory(Tag::class)->create());
+
+        $this->assertSame([$post->getMorphClass()], Post::joinRelationship('tags')->getBindings());
+        $this->assertCount(0, Post::joinRelationship('excludedTags')->get());
+        $this->assertCount(0, Post::powerJoinHas('excludedTags')->get());
+    }
+
+    /** @test */
     public function test_count_in_morph_to_many_left_join()
     {
         $tag = factory(Tag::class)->create();

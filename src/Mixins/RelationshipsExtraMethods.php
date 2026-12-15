@@ -181,7 +181,7 @@ class RelationshipsExtraMethods
                     "{$joinedTable}.{$this->getForeignPivotKeyName()}",
                     '=',
                     "{$parentTable}.{$this->parentKey}"
-                );
+                )->where("{$joinedTable}.{$this->getMorphType()}", '=', $this->getMorphClass());
 
                 // applying any extra conditions to the belongs to many relationship
                 if ($disableExtraConditions === false) {
@@ -199,7 +199,7 @@ class RelationshipsExtraMethods
                 }
 
                 $join->on(
-                    "{$this->getModel()->getTable()}.{$this->getModel()->getKeyName()}",
+                    $this->getQualifiedRelatedKeyName(),
                     '=',
                     "{$joinedTable}.{$this->getRelatedPivotKeyName()}"
                 );
@@ -560,6 +560,15 @@ class RelationshipsExtraMethods
 
             if (isset($condition['query'])) {
                 return false;
+            }
+
+            // The pivot join already enforces Laravel's morph type equality.
+            if ($this instanceof MorphToMany && $condition['type'] === 'Basic'
+                && $condition['column'] === $this->qualifyPivotColumn($this->getMorphType())
+            ) {
+                return $condition['boolean'] === 'and'
+                    && $condition['operator'] === '='
+                    && $condition['value'] === $this->getMorphClass();
             }
 
             if (is_array($key)) {

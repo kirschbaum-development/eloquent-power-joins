@@ -6,6 +6,7 @@ use Kirschbaum\PowerJoins\Tests\Models\Comment;
 use Kirschbaum\PowerJoins\Tests\Models\Group;
 use Kirschbaum\PowerJoins\Tests\Models\Image;
 use Kirschbaum\PowerJoins\Tests\Models\Post;
+use Kirschbaum\PowerJoins\Tests\Models\Tag;
 use Kirschbaum\PowerJoins\Tests\Models\User;
 
 class PowerJoinHasTest extends TestCase
@@ -199,6 +200,26 @@ class PowerJoinHasTest extends TestCase
 
         $this->assertCount(1, $userImagesQueried);
         $this->assertTrue($userImage->is($userImagesQueried->sole()));
+    }
+
+    /** @test */
+    public function test_power_join_has_morph_to_many()
+    {
+        [$postTag, $commentTag] = factory(Tag::class)->times(2)->create();
+        [$taggedPost, $post] = factory(Post::class)->times(2)->create();
+        [$comment, $taggedComment] = factory(Comment::class)->times(2)->create(['post_id' => $taggedPost->id]);
+
+        $taggedPost->tags()->attach($postTag);
+        $taggedComment->tags()->attach($commentTag);
+
+        // the post and the tagged comment have the same id
+        $this->assertSame($post->id, $taggedComment->id);
+
+        $this->assertEquals([$taggedPost->id], Post::powerJoinHas('tags')->pluck('posts.id')->all());
+        $this->assertEquals([$taggedComment->id], Comment::powerJoinHas('tags')->pluck('comments.id')->all());
+        $this->assertEquals([$taggedPost->id], Post::powerJoinWhereHas('tags')->pluck('posts.id')->all());
+        $this->assertEquals([$post->id], Post::powerJoinDoesntHave('tags')->pluck('posts.id')->all());
+        $this->assertEquals([$postTag->id], Tag::powerJoinHas('posts')->pluck('tags.id')->all());
     }
 
     public function test_power_join_has_one_of_many()

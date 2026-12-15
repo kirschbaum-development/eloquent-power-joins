@@ -9,23 +9,22 @@ use Kirschbaum\PowerJoins\Tests\Models\User;
 class StaticCacheTest extends TestCase
 {
     /** @test */
-    public function test_alias_is_not_used_for_another_model_with_the_same_object_id()
+    public function test_destroying_a_model_removes_only_its_alias()
     {
+        StaticCache::clear();
+
         $user = new User();
-        $objectId = spl_object_id($user);
+        $post = new Post();
         StaticCache::setTableAliasForModel($user, 'u');
+        StaticCache::setTableAliasForModel($post, 'p');
 
         $this->assertSame('u', StaticCache::getTableOrAliasForModel($user));
 
         unset($user);
-        $posts = [];
 
-        do {
-            $posts[] = $post = new Post();
-        } while (spl_object_id($post) !== $objectId && count($posts) < 100);
-
-        $this->assertSame($objectId, spl_object_id($post));
-        $this->assertSame('posts', StaticCache::getTableOrAliasForModel($post));
+        $this->assertCount(1, StaticCache::$powerJoinAliasesCache);
+        $this->assertSame('p', StaticCache::getTableOrAliasForModel($post));
+        $this->assertSame('users', StaticCache::getTableOrAliasForModel(new User()));
     }
 
     /** @test */

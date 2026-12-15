@@ -80,6 +80,36 @@ class JoinClauseWhereTest extends TestCase
     }
 
     /** @test */
+    public function test_nested_null_checks_accept_multiple_columns_with_an_alias()
+    {
+        $comment = factory(Comment::class)->create();
+
+        $query = Post::joinRelationship('comments', function (PowerJoinClause $join) {
+            $join->as('c')->where(fn ($q) => $q->whereNotNull(['c.approved', 'comments.votes']));
+        });
+
+        $this->assertQueryContains('and ("c"."approved" is not null and "c"."votes" is not null)', $query->toSql());
+        $this->assertEquals([$comment->id], $query->pluck('c.id')->all());
+    }
+
+    /** @test */
+    public function test_nested_on_preserves_previous_conditions_and_bindings()
+    {
+        $post = factory(Post::class)->create();
+        $attributes = ['post_id' => $post->id, 'user_id' => $post->user_id];
+        $matching = factory(Comment::class)->create($attributes + ['votes' => 2]);
+        factory(Comment::class)->create($attributes + ['votes' => 3]);
+        factory(Comment::class)->create(['post_id' => $post->id, 'votes' => 1]);
+
+        $query = Post::joinRelationship('comments', function (PowerJoinClause $join) {
+            $join->as('c')->where(fn ($q) => $q->whereIn('c.votes', [1, 2])->on('c.user_id', '=', 'posts.user_id'));
+        });
+
+        $this->assertSame([1, 2], $query->getBindings());
+        $this->assertEquals([$matching->id], $query->pluck('c.id')->all());
+    }
+
+    /** @test */
     public function test_where_with_an_alias_leaves_columns_of_other_tables_alone()
     {
         $query = Post::joinRelationship('comments', function (PowerJoinClause $join) {

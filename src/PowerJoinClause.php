@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\JoinClause;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use ReflectionClass;
@@ -111,29 +112,13 @@ class PowerJoinClause extends JoinClause
             return $this;
         }
 
-        $this->wheres = collect($this->wheres)->filter(function ($where) {
-            $whereType = $where['type'] ?? '';
-
-            if (in_array($whereType, ['Column', 'Basic'], true)) {
-                return true;
+        foreach ($this->wheres as $index => $where) {
+            if ($where['type'] === 'Column') {
+                $this->wheres[$index] = $this->useAliasInWhereColumnType($where);
+            } elseif (isset($where['column'])) {
+                $this->wheres[$index]['column'] = $this->replaceTableWithAlias($where['column']);
             }
-
-            if ($whereType === 'Null' && Str::contains($where['column'], $this->getModel()->getDeletedAtColumn())) {
-                return true;
-            }
-
-            return false;
-        })->map(function ($where) {
-            if ($where['type'] === 'Null') {
-                return $where;
-            }
-
-            $key = $this->model->getKeyName();
-            $table = $this->tableName;
-            $replaceMethod = sprintf('useAliasInWhere%sType', ucfirst($where['type']));
-
-            return $this->{$replaceMethod}($where);
-        })->toArray();
+        }
 
         return $this;
     }
@@ -160,28 +145,17 @@ class PowerJoinClause extends JoinClause
         return $where;
     }
 
-    protected function useAliasInWhereBasicType(array $where): array
+    private function replaceTableWithAlias(mixed $column): mixed
     {
-        $table = $this->tableName;
-
-        if (Str::startsWith($where['column'].'.', $this->alias.'.')) {
-            return $where;
-        }
-
-        if (Str::contains($where['column'], $table)) {
-            // if joining the same table, only replace the correct table.key pair
-            $where['column'] = str_replace($table.'.', $this->alias.'.', $where['column']);
-        } else {
-            $where['column'] = str_replace($table.'.', $this->alias.'.', $where['column']);
-        }
-
-        return $where;
+        return is_string($column) && Str::startsWith($column, "{$this->tableName}.")
+            ? Str::replaceFirst($this->tableName, $this->alias, $column)
+            : $column;
     }
 
     public function whereNull($columns, $boolean = 'and', $not = false)
     {
-        if ($this->alias && Str::contains($columns, $this->tableName)) {
-            $columns = str_replace("{$this->tableName}.", "{$this->alias}.", $columns);
+        if ($this->alias) {
+            $columns = array_map($this->replaceTableWithAlias(...), Arr::wrap($columns));
         }
 
         return parent::whereNull($columns, $boolean, $not);
@@ -218,9 +192,7 @@ class PowerJoinClause extends JoinClause
         }
 
         if ($this->alias && is_string($column)) {
-            $column = Str::startsWith($column, "{$this->tableName}.")
-                ? Str::replaceFirst($this->tableName, $this->alias, $column)
-                : $this->qualifyColumn($column);
+            $column = $this->qualifyColumn($this->replaceTableWithAlias($column));
         }
 
         return parent::where($column, $operator, $value, $boolean);

@@ -350,7 +350,7 @@ class RelationshipsExtraMethods
                 }
 
                 $join->on(
-                    $this->foreignKey,
+                    "{$joinedTable}.{$this->getForeignKeyName()}",
                     '=',
                     "{$parentTable}.{$this->localKey}"
                 );

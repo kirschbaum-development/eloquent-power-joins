@@ -199,7 +199,7 @@ class RelationshipsExtraMethods
                 }
 
                 $join->on(
-                    "{$this->getModel()->getTable()}.{$this->getRelatedKeyName()}",
+                    $this->getQualifiedRelatedKeyName(),
                     '=',
                     "{$joinedTable}.{$this->getRelatedPivotKeyName()}"
                 );
@@ -562,6 +562,15 @@ class RelationshipsExtraMethods
                 return false;
             }
 
+            // The pivot join already enforces Laravel's morph type equality.
+            if ($this instanceof MorphToMany && $condition['type'] === 'Basic'
+                && $condition['column'] === $this->qualifyPivotColumn($this->getMorphType())
+            ) {
+                return $condition['boolean'] === 'and'
+                    && $condition['operator'] === '='
+                    && $condition['value'] === $this->getMorphClass();
+            }
+
             if (is_array($key)) {
                 return in_array($condition['column'], $key, true);
             }
@@ -587,10 +596,6 @@ class RelationshipsExtraMethods
 
             if ($this instanceof HasManyThrough || $this instanceof HasOneThrough) {
                 return $this->getQualifiedFirstKeyName();
-            }
-
-            if ($this instanceof MorphToMany) {
-                return [$this->qualifyPivotColumn($this->getMorphType()), $this->getExistenceCompareKey()];
             }
 
             if ($this instanceof BelongsToMany) {

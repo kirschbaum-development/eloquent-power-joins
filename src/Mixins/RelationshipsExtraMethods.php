@@ -174,7 +174,7 @@ class RelationshipsExtraMethods
             $joinedTable = $alias1 ?: $this->getTable();
             $parentTable = StaticCache::getTableOrAliasForModel($this->parent);
 
-            $builder->{$joinType}($this->getTable(), function ($join) use ($callback, $joinedTable, $parentTable, $alias1, $disableExtraConditions, &$pivotJoin) {
+            $builder->{$joinType}($this->getTable(), function ($join) use ($callback, $joinedTable, $parentTable, $alias1, &$pivotJoin) {
                 $pivotJoin = $join;
 
                 if ($alias1) {
@@ -186,11 +186,6 @@ class RelationshipsExtraMethods
                     '=',
                     "{$parentTable}.{$this->parentKey}"
                 )->where("{$joinedTable}.{$this->getMorphType()}", '=', $this->getMorphClass());
-
-                // applying the extra conditions on the pivot table
-                if ($disableExtraConditions === false) {
-                    $this->applyExtraConditions($join, onlyTable: $this->getTable());
-                }
 
                 if (is_array($callback) && isset($callback[$this->getTable()])) {
                     $callback[$this->getTable()]($join);
@@ -212,9 +207,9 @@ class RelationshipsExtraMethods
                     $join->whereNull($this->query->getModel()->getQualifiedDeletedAtColumn());
                 }
 
-                // applying the other extra conditions, the pivot table is already joined
+                // applying any extra conditions to the belongs to many relationship, they can use the pivot table
                 if ($disableExtraConditions === false) {
-                    $this->applyExtraConditions($join, $pivotJoin, exceptTable: $this->getTable());
+                    $this->applyExtraConditions($join, $pivotJoin);
                 }
 
                 if (is_array($callback) && isset($callback[$this->getModel()->getTable()])) {
@@ -391,7 +386,10 @@ class RelationshipsExtraMethods
             $throughTable = $alias1 ?: $this->getThroughParent()->getTable();
             $farTable = $alias2 ?: $this->getModel()->getTable();
 
-            $builder->{$joinType}($this->getThroughParent()->getTable(), function (PowerJoinClause $join) use ($callback, $throughTable, $alias1, $disableExtraConditions, &$throughJoin) {
+            // The conditions stay on the intermediate table, unless they need the far table too.
+            $onThroughTable = $this->hasConditionsOnlyOnTable($this->getThroughParent()->getTable());
+
+            $builder->{$joinType}($this->getThroughParent()->getTable(), function (PowerJoinClause $join) use ($callback, $throughTable, $alias1, $disableExtraConditions, $onThroughTable, &$throughJoin) {
                 $throughJoin = $join;
 
                 if ($alias1) {
@@ -409,8 +407,8 @@ class RelationshipsExtraMethods
                     $join->whereNull($this->getThroughParent()->getQualifiedDeletedAtColumn());
                 }
 
-                if ($disableExtraConditions === false) {
-                    $this->applyExtraConditions($join, onlyTable: $this->getThroughParent()->getTable());
+                if ($disableExtraConditions === false && $onThroughTable) {
+                    $this->applyExtraConditions($join);
                 }
 
                 if (is_array($callback) && isset($callback[$this->getThroughParent()->getTable()])) {
@@ -422,7 +420,7 @@ class RelationshipsExtraMethods
                 }
             }, $this->getThroughParent());
 
-            $builder->{$joinType}($this->getModel()->getTable(), function (PowerJoinClause $join) use ($callback, $throughTable, $farTable, $alias2, $disableExtraConditions, &$throughJoin) {
+            $builder->{$joinType}($this->getModel()->getTable(), function (PowerJoinClause $join) use ($callback, $throughTable, $farTable, $alias2, $disableExtraConditions, $onThroughTable, &$throughJoin) {
                 if ($alias2) {
                     $join->as($alias2);
                 }
@@ -437,8 +435,8 @@ class RelationshipsExtraMethods
                     $join->whereNull("{$farTable}.{$this->getModel()->getDeletedAtColumn()}");
                 }
 
-                if ($disableExtraConditions === false) {
-                    $this->applyExtraConditions($join, $throughJoin, exceptTable: $this->getThroughParent()->getTable());
+                if ($disableExtraConditions === false && !$onThroughTable) {
+                    $this->applyExtraConditions($join, $throughJoin);
                 }
 
                 if (is_array($callback) && isset($callback[$this->getModel()->getTable()])) {
@@ -516,120 +514,38 @@ class RelationshipsExtraMethods
      */
     public function applyExtraConditions()
     {
-        return function (PowerJoinClause $join, ?PowerJoinClause $intermediateJoin = null, ?string $onlyTable = null, ?string $exceptTable = null) {
+        return function (PowerJoinClause $join, ?PowerJoinClause $intermediateJoin = null) {
             $query = $this->getQuery()->getQuery();
-            $bindings = $query->getRawBindings()['where'];
 
-            // Without an alias, the column can also be in the pivot or in the intermediate table.
-            $qualify = $join->alias || !($this instanceof BelongsToMany || $this instanceof HasManyThrough || $this instanceof HasOneThrough);
+            // A column without a table can also belong to the pivot or the intermediate table.
+            $unqualified = !$intermediateJoin || ($join->alias && $this instanceof BelongsToMany);
 
-            foreach ($query->wheres as $condition) {
-                // The bindings aren't stored in the conditions, but they are in the same order.
-                $conditionBindings = array_splice($bindings, 0, $this->countConditionBindings($query, $condition));
+            $wheres = array_map(function (array $where) use ($join, $intermediateJoin, $unqualified) {
+                $where = $join->qualifyCondition($where, $unqualified);
 
-                if ($this->shouldNotApplyExtraCondition($condition)) {
-                    continue;
-                }
+                return $intermediateJoin?->qualifyCondition($where, unqualified: false) ?? $where;
+            }, $query->wheres);
 
-                if (($onlyTable && !$this->isConditionOnTable($condition, $onlyTable)) || ($exceptTable && $this->isConditionOnTable($condition, $exceptTable))) {
-                    continue;
-                }
-
-                $condition = $intermediateJoin?->qualifyCondition($condition, unqualified: false) ?? $condition;
-
-                $join->mergeWheres([$join->qualifyCondition($condition, $qualify)], $conditionBindings);
-            }
+            // The relationship is created without constraints, so all its conditions and bindings belong to the join.
+            $join->mergeWheres($wheres, $query->getRawBindings()['where']);
         };
     }
 
     /**
-     * Check if a condition only uses columns of the given table.
+     * Check if all the conditions of the relationship use the given table or columns without a table.
      */
-    public function isConditionOnTable()
+    public function hasConditionsOnlyOnTable()
     {
-        return function (array $condition, string $table): bool {
-            if ($condition['type'] === 'Nested') {
-                return collect($condition['query']->wheres)->every(fn (array $condition) => $this->isConditionOnTable($condition, $table));
-            }
+        return function (string $table, ?array $wheres = null): bool {
+            return collect($wheres ?? $this->getQuery()->getQuery()->wheres)->every(function (array $where) use ($table) {
+                if ($where['type'] === 'Nested') {
+                    return $this->hasConditionsOnlyOnTable($table, $where['query']->wheres);
+                }
 
-            return !isset($condition['query'])
-                && is_string($condition['column'] ?? null)
-                && Str::startsWith($condition['column'], "{$table}.");
-        };
-    }
-
-    /**
-     * Count the bindings used by a condition.
-     */
-    public function countConditionBindings()
-    {
-        return function ($query, array $condition): int {
-            $conditionQuery = $query->newQuery();
-            $conditionQuery->wheres = [$condition];
-
-            // Question marks in strings and escaped ones aren't bindings.
-            return preg_match_all("/(?:'[^']*'|\?\?)(*SKIP)(*FAIL)|\?/", $query->getGrammar()->compileWheres($conditionQuery));
-        };
-    }
-
-    public function shouldNotApplyExtraCondition()
-    {
-        return function ($condition) {
-            if (isset($condition['column']) && ($condition['column'] === '' || Str::endsWith($condition['column'], '.'))) {
-                return true;
-            }
-
-            if (!$key = $this->getPowerJoinExistenceCompareKey()) {
-                return true;
-            }
-
-            if (!isset($condition['column']) || isset($condition['query'])) {
-                return false;
-            }
-
-            // The pivot join already enforces Laravel's morph type equality.
-            if ($this instanceof MorphToMany && $condition['type'] === 'Basic'
-                && $condition['column'] === $this->qualifyPivotColumn($this->getMorphType())
-            ) {
-                return $condition['boolean'] === 'and'
-                    && $condition['operator'] === '='
-                    && $condition['value'] === $this->getMorphClass();
-            }
-
-            if (is_array($key)) {
-                return in_array($condition['column'], $key, true);
-            }
-
-            return $condition['column'] === $key;
-        };
-    }
-
-    public function getPowerJoinExistenceCompareKey()
-    {
-        return function () {
-            if ($this instanceof MorphTo) {
-                return [$this->getMorphType(), $this->getForeignKeyName()];
-            }
-
-            if ($this instanceof BelongsTo) {
-                return $this->getQualifiedOwnerKeyName();
-            }
-
-            if ($this instanceof HasMany || $this instanceof HasOne) {
-                return $this->getExistenceCompareKey();
-            }
-
-            if ($this instanceof HasManyThrough || $this instanceof HasOneThrough) {
-                return $this->getQualifiedFirstKeyName();
-            }
-
-            if ($this instanceof BelongsToMany) {
-                return $this->getExistenceCompareKey();
-            }
-
-            if ($this instanceof MorphOneOrMany) {
-                return [$this->getQualifiedMorphType(), $this->getExistenceCompareKey()];
-            }
+                return !isset($where['query'])
+                    && is_string($where['column'] ?? null)
+                    && (Str::startsWith($where['column'], "{$table}.") || !Str::contains($where['column'], '.'));
+            });
         };
     }
 }

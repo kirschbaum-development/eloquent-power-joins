@@ -124,20 +124,14 @@ class PowerJoinClause extends JoinClause
     }
 
     /**
-     * Qualify the columns in a condition of any type by the alias or the table of the joined model.
+     * Qualify the columns of a condition by the alias or the table of the joined model, raw SQL is kept as it is.
      */
     public function qualifyCondition(array $where, bool $unqualified = true): array
     {
-        $qualify = function ($column) use ($unqualified) {
-            if (!is_string($column)) {
-                return $column;
-            }
+        $qualify = function (mixed $column) use ($unqualified): mixed {
+            $column = $this->alias ? $this->replaceTableWithAlias($column) : $column;
 
-            if ($this->alias && Str::startsWith($column, "{$this->tableName}.")) {
-                return Str::replaceFirst($this->tableName, $this->alias, $column);
-            }
-
-            return $unqualified ? $this->qualifyColumn($column) : $column;
+            return $unqualified && is_string($column) ? $this->qualifyColumn($column) : $column;
         };
 
         foreach (array_intersect_key($where, ['column' => 1, 'first' => 1, 'second' => 1]) as $key => $column) {
@@ -152,17 +146,13 @@ class PowerJoinClause extends JoinClause
             $where['values'] = array_map($qualify, $where['values']);
         }
 
+        // The columns of a subquery without a table belong to the table of the subquery.
         if ($where['type'] === 'Nested' || (isset($where['query']) && $where['query']->from !== $this->tableName)) {
             $where['query'] = $where['query']->clone();
             $where['query']->wheres = array_map(
                 fn (array $condition) => $this->qualifyCondition($condition, $unqualified && $where['type'] === 'Nested'),
                 $where['query']->wheres
             );
-        }
-
-        if (isset($where['sql']) && $this->alias) {
-            $table = preg_quote($this->grammar->getTablePrefix().$this->tableName, '/');
-            $where['sql'] = preg_replace("/(?<![\w.])[`\"\[]?{$table}[`\"\]]?\./", $this->grammar->wrapTable($this->alias).'.', $where['sql']);
         }
 
         return $where;

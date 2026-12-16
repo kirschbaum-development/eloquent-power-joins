@@ -136,7 +136,7 @@ class JoinRelationship
                 $relationCallback = $callback[$relationName];
             }
 
-            $relation = $this->getModel()->{$relationName}();
+            $relation = $this->getRelationWithoutConstraintsProxy($relationName);
             $relationQuery = $relation->getQuery();
             $alias = $joinHelper->getAliasName(
                 $useAlias,
@@ -288,7 +288,7 @@ class JoinRelationship
                 $fullRelationName = join('.', $part);
 
                 $currentModel = $latestRelation ? $latestRelation->getModel() : $this->getModel();
-                $relation = $currentModel->{$relationName}();
+                $relation = Relation::noConstraints(fn () => $currentModel->{$relationName}());
                 $relationCallback = null;
 
                 if ($callback && is_array($callback) && isset($callback[$relationName])) {

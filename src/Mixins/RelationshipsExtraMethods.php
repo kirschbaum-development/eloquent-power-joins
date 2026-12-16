@@ -247,7 +247,7 @@ class RelationshipsExtraMethods
                     $callback($join);
                 }
 
-                $this->applyOneOfManyCondition($join, $parentTable, $disableExtraConditions);
+                $this->applyOneOfManyCondition($join);
             }, $this->getModel());
 
             return $this;
@@ -321,7 +321,7 @@ class RelationshipsExtraMethods
                     $callback($join);
                 }
 
-                $this->applyOneOfManyCondition($join, $parentTable, $disableExtraConditions);
+                $this->applyOneOfManyCondition($join);
             }, $this->query->getModel());
         };
     }
@@ -331,44 +331,16 @@ class RelationshipsExtraMethods
      */
     public function applyOneOfManyCondition()
     {
-        return function (PowerJoinClause $join, string $parentTable, bool $disableExtraConditions = false) {
+        return function (PowerJoinClause $join) {
             if (!method_exists($this, 'isOneOfMany') || !$this->isOneOfMany()) {
                 return;
             }
 
-            $model = $this->query->getModel();
-            $foreignKey = $this->getQualifiedForeignKeyName();
-            $morphType = $this instanceof MorphOneOrMany ? $this->getQualifiedMorphType() : null;
+            // Laravel joins the aggregates of ofMany() the same way in whereHas().
+            $query = $this->getRelated()->newQueryWithoutScopes()->select($this->getRelated()->getQualifiedKeyName());
+            $this->mergeOneOfManyJoinsTo($query);
 
-            // The query of the first aggregate, with the conditions passed to ofMany().
-            $query = $this->getOneOfManySubQuery()->getQuery()->clone();
-            $aggregate = $query->columns[0]->getValue($query->getGrammar());
-            $column = Str::between($aggregate, '(', ') as ');
-            $direction = Str::startsWith(Str::lower($aggregate), 'min(') ? 'asc' : 'desc';
-
-            // The constraints for a single parent model are the last conditions.
-            while (in_array(last($query->wheres)['column'] ?? null, array_filter([$foreignKey, $morphType]), true)) {
-                if (array_pop($query->wheres)['type'] === 'Basic') {
-                    array_pop($query->bindings['where']);
-                }
-            }
-
-            $query->groups = null;
-            $query->select($model->getQualifiedKeyName())
-                ->whereColumn($foreignKey, "{$parentTable}.{$this->localKey}")
-                ->when($morphType, fn ($query) => $query->where($morphType, $this->getMorphClass()))
-                ->orderByRaw("{$column} {$direction}")
-                ->when(
-                    $column !== $query->getGrammar()->wrap($model->getQualifiedKeyName()),
-                    fn ($query) => $query->orderBy($model->getQualifiedKeyName(), $direction)
-                )
-                ->limit(1);
-
-            if ($disableExtraConditions === false && $this->usesSoftDeletes($this->query->getScopes())) {
-                $query->whereNull($model->getQualifiedDeletedAtColumn());
-            }
-
-            $join->where($join->qualifyColumn($model->getKeyName()), '=', $query);
+            $join->whereIn($join->qualifyColumn($this->getRelated()->getKeyName()), $query);
         };
     }
 

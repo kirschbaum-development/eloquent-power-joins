@@ -862,7 +862,7 @@ class JoinRelationshipTest extends TestCase
             ->first();
 
         $this->assertQueryContains(
-            'order by "comments"."votes" desc, "comments"."id" desc limit 1',
+            '"comments"."id" in (select "comments"."id" from "comments" inner join (select max("comments"."id") as "id_aggregate", min("comments"."votes") as "votes_aggregate"',
             $bestCommentSql
         );
 
@@ -874,7 +874,7 @@ class JoinRelationshipTest extends TestCase
             ->toSql();
 
         $this->assertQueryContains(
-            'order by "comments"."id" desc limit 1',
+            '"comments"."id" in (select "comments"."id" from "comments" inner join (select MAX("comments"."id") as "id_aggregate", "comments"."post_id"',
             $lastCommentSql
         );
 
@@ -910,7 +910,7 @@ class JoinRelationshipTest extends TestCase
             ->first();
 
         $this->assertQueryContains(
-            'order by "comments"."votes" desc, "comments"."id" desc limit 1',
+            '"comments"."id" in (select "comments"."id" from "comments" inner join (select max("comments"."id") as "id_aggregate", min("comments"."votes") as "votes_aggregate"',
             $bestCommentSql
         );
 
@@ -929,7 +929,7 @@ class JoinRelationshipTest extends TestCase
             ->first();
 
         $this->assertQueryContains(
-            'order by "comments"."id" desc limit 1',
+            '"comments"."id" in (select "comments"."id" from "comments" inner join (select MAX("comments"."id") as "id_aggregate", "comments"."post_id"',
             $lastCommentSql
         );
 

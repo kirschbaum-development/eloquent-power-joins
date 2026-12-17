@@ -287,8 +287,7 @@ class JoinRelationship
                 $part[] = $relationName;
                 $fullRelationName = join('.', $part);
 
-                $currentModel = $latestRelation ? $latestRelation->getModel() : $this->getModel();
-                $relation = Relation::noConstraints(fn () => $currentModel->{$relationName}());
+                $relation = $this->getRelationWithoutConstraintsProxy($relationName, $latestRelation?->getModel());
                 $relationCallback = null;
 
                 if ($callback && is_array($callback) && isset($callback[$relationName])) {
@@ -580,11 +579,7 @@ class JoinRelationship
             foreach ($relations as $index => $relation) {
                 $relationName = $relation;
 
-                if (!$latestRelation) {
-                    $relation = $this->getRelationWithoutConstraintsProxy($relation);
-                } else {
-                    $relation = $latestRelation->getModel()->query()->getRelationWithoutConstraintsProxy($relation);
-                }
+                $relation = $this->getRelationWithoutConstraintsProxy($relationName, $latestRelation?->getModel());
 
                 $relation->performJoinForEloquentPowerJoins($this, 'leftPowerJoin', is_callable($callback) ? $callback : $callback[$relationName] ?? null);
 

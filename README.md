@@ -37,6 +37,8 @@ User::orderByPowerJoins('profile.city');
 Post::orderByPowerJoinsCount('comments.id', 'desc');
 ```
 
+`joinRelationship()` keeps filters defined on the relationship, including `whereIn()`, grouped conditions and `whereHas()`. For joins through another table, qualify intermediate columns (for example, `posts.published`) to put intermediate-only filters on the first join. Leave raw SQL out of aliased multi-table filters: Power Joins does not rewrite table names inside SQL strings.
+
 ## Documentation
 
 You'll find the full documentation on [our documentation site](https://docs.kirschbaumdevelopment.com/projects/eloquent-power-joins/).

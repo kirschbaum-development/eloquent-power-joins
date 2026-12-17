@@ -62,6 +62,63 @@ class OneOfManyJoinTest extends TestCase
     }
 
     /** @test */
+    public function test_or_in_join_callback_filters_only_the_latest_comment()
+    {
+        [$first, $second] = factory(Post::class, 2)->create();
+        [$older, $latest] = factory(Comment::class, 2)->create(['post_id' => $first->id, 'approved' => true, 'votes' => 0]);
+        $popular = factory(Comment::class)->create(['post_id' => $second->id, 'approved' => false, 'votes' => 10]);
+
+        $query = Post::leftJoinRelationship('lastComment', fn (PowerJoinClause $join) => $join
+            ->as('c')->where('approved', true)->orWhere('votes', '>', 5));
+
+        $this->assertEquals([$first->id => $latest->id, $second->id => $popular->id], $this->commentIds($query, 'c'));
+    }
+
+    /** @test */
+    public function test_removing_soft_delete_condition_preserves_callback_grouping()
+    {
+        $post = factory(Post::class)->create(['published' => false, 'reviewed' => true]);
+        User::resolveRelationUsing('recentPost', fn (User $user) => $user->hasOne(Post::class)->latestOfMany());
+
+        $query = User::leftJoinRelationship('recentPost', fn (PowerJoinClause $join) => $join
+            ->withTrashed()->where('posts.published', true)->orWhere('posts.reviewed', true));
+
+        $this->assertEquals([$post->id], $query->pluck('posts.id')->all());
+    }
+
+    /** @test */
+    public function test_disabled_extra_conditions_include_deleted_candidates_and_tiebreakers()
+    {
+        [$first, $second] = factory(User::class, 2)->create();
+        factory(Post::class)->create(['user_id' => $first->id, 'created_at' => '2026-01-02']);
+        $latest = factory(Post::class)->create(['user_id' => $first->id, 'created_at' => '2026-01-02']);
+        $only = factory(Post::class)->create(['user_id' => $second->id, 'created_at' => '2026-01-03']);
+        $latest->delete();
+        $only->delete();
+
+        foreach (['id', 'created_at'] as $column) {
+            User::resolveRelationUsing('recentPost', fn (User $user) => $user->hasOne(Post::class)->latestOfMany($column));
+
+            $this->assertEqualsCanonicalizing(
+                [$latest->id, $only->id],
+                User::joinRelationship('recentPost', disableExtraConditions: true)->pluck('posts.id')->all()
+            );
+        }
+    }
+
+    /** @test */
+    public function test_right_join_does_not_return_older_comments_as_unmatched_rows()
+    {
+        $post = factory(Post::class)->create();
+        [$older, $latest] = factory(Comment::class, 2)->create(['post_id' => $post->id]);
+
+        $this->assertEquals([$latest->id], Post::rightJoinRelationship('lastComment')->pluck('comments.id')->all());
+
+        $query = Post::rightJoinRelationship('lastComment', 'c')->where('posts.id', -1)->orWhere('posts.id', $post->id);
+        $this->assertEquals([$latest->id], $query->pluck('c.id')->all());
+    }
+
+    /** @test */
     public function test_join_with_morph_one_of_many()
     {
         Post::resolveRelationUsing('lastImage', fn (Post $post) => $post->morphOne(Image::class, 'imageable')->latestOfMany());
@@ -72,6 +129,7 @@ class OneOfManyJoinTest extends TestCase
 
         $this->assertEquals([$images[1]->id], Post::joinRelationship('lastImage')->pluck('images.id')->all());
         $this->assertEquals([$images[1]->id], Post::leftJoinRelationship('lastImage')->pluck('images.id')->all());
+        $this->assertEquals([$images[1]->id], Post::rightJoinRelationship('lastImage')->pluck('images.id')->all());
         $this->assertCount(1, Post::powerJoinHas('lastImage')->get());
     }
 

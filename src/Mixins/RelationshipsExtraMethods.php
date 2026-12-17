@@ -2,6 +2,8 @@
 
 namespace Kirschbaum\PowerJoins\Mixins;
 
+use Closure;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
@@ -17,6 +19,7 @@ use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Support\Str;
 use Kirschbaum\PowerJoins\PowerJoinClause;
 use Kirschbaum\PowerJoins\StaticCache;
+use ReflectionFunction;
 
 /**
  * @method \Illuminate\Database\Eloquent\Model getModel()
@@ -38,7 +41,7 @@ use Kirschbaum\PowerJoins\StaticCache;
  * @mixin \Illuminate\Database\Eloquent\Relations\HasOneOrMany
  * @mixin \Illuminate\Database\Eloquent\Relations\BelongsToMany
  *
- * @property \Illuminate\Database\Eloquent\Builder $query
+ * @property Builder $query
  * @property Model $parent
  * @property Model $throughParent
  * @property string $foreignKey
@@ -243,11 +246,7 @@ class RelationshipsExtraMethods
                     $this->applyExtraConditions($join);
                 }
 
-                if ($callback && is_callable($callback)) {
-                    $callback($join);
-                }
-
-                $this->applyOneOfManyCondition($join);
+                $this->applyOneOfManyCondition($join, $callback, $disableExtraConditions);
             }, $this->getModel());
 
             return $this;
@@ -317,30 +316,74 @@ class RelationshipsExtraMethods
                     $this->applyExtraConditions($join);
                 }
 
-                if ($callback && is_callable($callback)) {
-                    $callback($join);
-                }
-
-                $this->applyOneOfManyCondition($join);
+                $this->applyOneOfManyCondition($join, $callback, $disableExtraConditions);
             }, $this->query->getModel());
         };
     }
 
     /**
-     * Limit the join to the row that belongs to a "one of many" relationship.
+     * Apply the callback without letting an OR bypass the one-of-many selection.
      */
-    public function applyOneOfManyCondition()
+    protected function applyOneOfManyCondition()
     {
-        return function (PowerJoinClause $join) {
+        return function (PowerJoinClause $join, $callback, bool $disableExtraConditions) {
+            $original = $join->wheres;
+            if (is_callable($callback)) {
+                $callback($join);
+            }
+
             if (!method_exists($this, 'isOneOfMany') || !$this->isOneOfMany()) {
                 return;
             }
 
+            $added = array_diff_key($join->wheres, $original);
+            if (collect($added)->contains(fn ($where) => str_starts_with($where['boolean'], 'or'))) {
+                // Preserve changes to existing conditions (onlyTrashed, aliases) and binding order.
+                $join->wheres = array_intersect_key($join->wheres, $original);
+                $join->where(fn ($group) => $group->mergeWheres($added, []));
+            }
+
+            if ($disableExtraConditions && $this->usesSoftDeletes($this->getRelated())) {
+                $this->includeTrashedInAggregates($this->query);
+            }
+
             // Laravel joins the aggregates of ofMany() the same way in whereHas().
-            $query = $this->getRelated()->newQueryWithoutScopes()->select($this->getRelated()->getQualifiedKeyName());
+            $model = $this->getRelated();
+            $query = $model->newModelQuery();
             $this->mergeOneOfManyJoinsTo($query);
 
-            $join->whereIn($join->qualifyColumn($this->getRelated()->getKeyName()), $query);
+            // Right joins preserve non-matching rows, so select the winners before joining.
+            if ($join->type === 'right') {
+                if ($this instanceof MorphOneOrMany) {
+                    $query->where($this->getQualifiedMorphType(), $this->getMorphClass());
+                }
+
+                $join->fromSub($query->select($model->qualifyColumn('*')), $join->alias ?? $model->getTable());
+                $join->table = $join->from;
+
+                return;
+            }
+
+            $join->whereIn($join->qualifyColumn($model->getKeyName()), $query->select($model->getQualifiedKeyName()));
+        };
+    }
+
+    protected function includeTrashedInAggregates()
+    {
+        return function (Builder $query) {
+            // Laravel exposes only the first aggregate. Each tie-breaker lives in a deferred join.
+            foreach ($query->getQuery()->beforeQueryCallbacks as $callback) {
+                if (!$callback instanceof Closure) {
+                    continue;
+                }
+
+                $reflection = new ReflectionFunction($callback);
+                $subQuery = $reflection->getClosureUsedVariables()['subQuery'] ?? null;
+                if ($reflection->getClosureThis() === $this && $subQuery instanceof Builder) {
+                    $subQuery->withoutGlobalScope(SoftDeletingScope::class);
+                    $this->includeTrashedInAggregates($subQuery);
+                }
+            }
         };
     }
 

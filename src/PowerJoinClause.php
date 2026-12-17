@@ -123,6 +123,41 @@ class PowerJoinClause extends JoinClause
         return $this;
     }
 
+    /**
+     * Qualify the columns of a condition by the alias or the table of the joined model, raw SQL is kept as it is.
+     */
+    public function qualifyCondition(array $where, bool $unqualified = true): array
+    {
+        $qualify = function (mixed $column) use ($unqualified): mixed {
+            $column = $this->alias ? $this->replaceTableWithAlias($column) : $column;
+
+            return $unqualified && is_string($column) ? $this->qualifyColumn($column) : $column;
+        };
+
+        foreach (array_intersect_key($where, ['column' => 1, 'first' => 1, 'second' => 1]) as $key => $column) {
+            $where[$key] = $qualify($column);
+        }
+
+        if (isset($where['columns'])) {
+            $where['columns'] = array_map($qualify, $where['columns']);
+        }
+
+        if ($where['type'] === 'betweenColumns') {
+            $where['values'] = array_map($qualify, $where['values']);
+        }
+
+        // The columns of a subquery without a table belong to the table of the subquery.
+        if ($where['type'] === 'Nested' || (isset($where['query']) && $where['query']->from !== $this->tableName)) {
+            $where['query'] = $where['query']->clone();
+            $where['query']->wheres = array_map(
+                fn (array $condition) => $this->qualifyCondition($condition, $unqualified && $where['type'] === 'Nested'),
+                $where['query']->wheres
+            );
+        }
+
+        return $where;
+    }
+
     protected function useAliasInWhereColumnType(array $where): array
     {
         $key = $this->model->getKeyName();

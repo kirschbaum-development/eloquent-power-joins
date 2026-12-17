@@ -242,13 +242,12 @@ class PowerJoinClause extends JoinClause
             return $this;
         }
 
-        $this->wheres = array_filter($this->wheres, function ($where) {
+        // Preserve the next index so callback predicates stay distinct from existing ones.
+        foreach ($this->wheres as $index => $where) {
             if ($where['type'] === 'Null' && Str::contains($where['column'], $this->getModel()->getDeletedAtColumn())) {
-                return false;
+                unset($this->wheres[$index]);
             }
-
-            return true;
-        });
+        }
 
         return $this;
     }

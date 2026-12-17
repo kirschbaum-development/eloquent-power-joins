@@ -24,6 +24,8 @@ You can use the relationships you've already defined:
 User::joinRelationship('posts.comments');
 ```
 
+For `latestOfMany()`, `oldestOfMany()` and `ofMany()`, the join selects the same row as Eloquent, including how it breaks ties. A left join keeps parents without a match. To include soft-deleted rows when choosing the latest post, define the relationship with `withTrashed()->latestOfMany()`.
+
 Polymorphic relationships, soft deletes, model scopes, aliases and extra relationship conditions are all handled for you. You can also query relationship existence using joins and sort results by columns or aggregations from related tables:
 
 ```php

@@ -175,7 +175,7 @@ class PowerJoinClause extends JoinClause
      */
     protected function useTableAliasInConditions(): self
     {
-        if (!$this->alias || !$this->model) {
+        if (!$this->alias) {
             return $this;
         }
 
@@ -232,21 +232,22 @@ class PowerJoinClause extends JoinClause
 
     protected function useAliasInWhereColumnType(array $where): array
     {
-        $key = $this->model->getKeyName();
-        $table = $this->tableName;
+        if (!is_string($where['first']) || !is_string($where['second'])) {
+            return $where;
+        }
 
         // if it was already replaced, skip
         if (Str::startsWith($where['first'].'.', $this->alias.'.') || Str::startsWith($where['second'].'.', $this->alias.'.')) {
             return $where;
         }
 
-        if (Str::contains($where['first'], $table) && Str::contains($where['second'], $table)) {
-            // if joining the same table, only replace the correct table.key pair
-            $where['first'] = str_replace($table.'.'.$key, $this->alias.'.'.$key, $where['first']);
-            $where['second'] = str_replace($table.'.'.$key, $this->alias.'.'.$key, $where['second']);
-        } else {
-            $where['first'] = str_replace($table.'.', $this->alias.'.', $where['first']);
-            $where['second'] = str_replace($table.'.', $this->alias.'.', $where['second']);
+        // if joining the same table, only replace the correct table.key pair
+        $joiningTheSameTable = Str::startsWith($where['first'], "{$this->tableName}.") && Str::startsWith($where['second'], "{$this->tableName}.");
+
+        foreach (['first', 'second'] as $side) {
+            if (!$joiningTheSameTable || $where[$side] === $this->tableName.'.'.$this->model?->getKeyName()) {
+                $where[$side] = $this->replaceTableWithAlias($where[$side]);
+            }
         }
 
         return $where;

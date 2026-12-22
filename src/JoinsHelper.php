@@ -7,10 +7,10 @@ use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
-use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Database\Eloquent\Relations\HasOneOrManyThrough;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use WeakMap;
 
@@ -186,7 +186,7 @@ class JoinsHelper
     }
 
     /**
-     * Format the join callback.
+     * Turn the aliases given as strings into callbacks.
      */
     public function formatJoinCallback($callback)
     {
@@ -196,12 +196,77 @@ class JoinsHelper
             };
         }
 
-        return $callback;
+        return $this->isCallbackList($callback) ? array_map($this->formatJoinCallback(...), $callback) : $callback;
+    }
+
+    /**
+     * Get the callback of the last relationship in a nested path.
+     */
+    public function getNestedCallback(?array $callbacks, string $path): callable|array|null
+    {
+        return $callbacks[$path] ?? $callbacks[Str::afterLast($path, '.')] ?? null;
+    }
+
+    /**
+     * Get the callback of a relationship. With two joined tables, it can be an array using their names as keys.
+     *
+     * An array of callbacks can be shared by many joins, so the keys of other relationships are left out.
+     */
+    public function getRelationshipCallback(Relation $relation, string $relationName, Model $relatedModel, callable|array|null $callback): callable|array|null
+    {
+        if (!$this->isCallbackList($callback)) {
+            return $callback;
+        }
+
+        $named = $callback[$relationName] ?? null;
+
+        // The relationship name can be the same as a table name.
+        if ($this->isCallbackList($named)) {
+            return $this->getRelationshipCallback($relation, $relationName, $relatedModel, $named);
+        }
+
+        $tables = $this->getJoinedTables($relation, $relatedModel);
+        if (count($tables) === 1) {
+            return $named;
+        }
+
+        if ($named && !in_array($relationName, $tables, true)) {
+            $callback[$this->getSingleCallbackTable($relation, $relatedModel)] ??= $named;
+        }
+
+        return Arr::only($callback, $tables);
+    }
+
+    private function isCallbackList(mixed $callback): bool
+    {
+        return is_array($callback) && !is_callable($callback);
+    }
+
+    /**
+     * Get the table of a callback without a table name: the related table of many to many relationships, and the first table of the others.
+     */
+    private function getSingleCallbackTable(Relation $relation, Model $relatedModel): string
+    {
+        return $this->getJoinedTables($relation, $relatedModel)[$relation instanceof BelongsToMany ? 1 : 0];
+    }
+
+    /**
+     * Get the tables joined by a relationship, in the order of the joins.
+     *
+     * @return string[]
+     */
+    private function getJoinedTables(Relation $relation, Model $relatedModel): array
+    {
+        return match (true) {
+            $relation instanceof BelongsToMany => [$relation->getTable(), $relatedModel->getTable()],
+            $relation instanceof HasOneOrManyThrough => [$relation->getThroughParent()->getTable(), $relatedModel->getTable()],
+            default => [$relatedModel->getTable()],
+        };
     }
 
     public function generateAliasForRelationship(Relation $relation, string $relationName): array|string
     {
-        if ($relation instanceof BelongsToMany || $relation instanceof HasManyThrough) {
+        if ($relation instanceof BelongsToMany || $relation instanceof HasOneOrManyThrough) {
             return [
                 md5($relationName.'table1'.uniqid('', true)),
                 md5($relationName.'table2'.uniqid('', true)),
@@ -220,64 +285,44 @@ class JoinsHelper
     }
 
     /**
-     * Get the join alias name from all the different options.
+     * Get the alias of the joined table, or an array of aliases when the relationship joins two tables.
+     *
+     * @return string|array{?string, ?string}|null
      */
-    public function getAliasName(bool $useAlias, Relation $relation, string $relationName, string $tableName, $callback): string|array|null
+    public function getAliasName(bool $useAlias, Relation $relation, string $relationName, Model $relatedModel, callable|array|null $callback): string|array|null
     {
-        if ($callback) {
-            // A single callback can only alias the related table, so the pivot table needs its own alias, if requested.
-            if (is_callable($callback) && $relation instanceof BelongsToMany && $tableName === $relation->getTable()) {
-                return $useAlias ? $this->generateAliasForRelationship($relation, $relationName)[0] : null;
-            }
+        $tables = $this->getJoinedTables($relation, $relatedModel);
 
-            if (is_callable($callback)) {
-                $fakeJoinCallback = new FakeJoinCallback($relation->getBaseQuery(), 'inner', $tableName);
-                $callback($fakeJoinCallback);
-
-                if ($fakeJoinCallback->getAlias()) {
-                    return $fakeJoinCallback->getAlias();
-                }
-            }
-
-            if (is_array($callback) && $relation instanceof HasOneOrManyThrough) {
-                $alias = [null, null];
-
-                $throughParentTable = $relation->getThroughParent()->getTable();
-                if (isset($callback[$throughParentTable])) {
-                    $fakeJoinCallback = new FakeJoinCallback($relation->getBaseQuery(), 'inner', $throughParentTable);
-                    $callback[$throughParentTable]($fakeJoinCallback);
-
-                    if ($fakeJoinCallback->getAlias()) {
-                        $alias[0] = $fakeJoinCallback->getAlias();
-                    }
-                }
-
-                $relatedTable = $relation->getRelated()->getTable();
-                if (isset($callback[$relatedTable])) {
-                    $fakeJoinCallback = new FakeJoinCallback($relation->getBaseQuery(), 'inner', $relatedTable);
-                    $callback[$relatedTable]($fakeJoinCallback);
-
-                    if ($fakeJoinCallback->getAlias()) {
-                        $alias[1] = $fakeJoinCallback->getAlias();
-                    }
-                }
-
-                return $alias;
-            }
-
-            if (is_array($callback) && isset($callback[$tableName])) {
-                $fakeJoinCallback = new FakeJoinCallback($relation->getBaseQuery(), 'inner', $tableName);
-                $callback[$tableName]($fakeJoinCallback);
-
-                if ($fakeJoinCallback->getAlias()) {
-                    return $fakeJoinCallback->getAlias();
-                }
-            }
+        if (is_callable($callback)) {
+            $callback = [$this->getSingleCallbackTable($relation, $relatedModel) => $callback];
+        } elseif ($relation instanceof HasOneOrManyThrough && $callback) {
+            // With an array of callbacks, the other table keeps its name.
+            $useAlias = false;
         }
 
-        return $useAlias
-            ? $this->generateAliasForRelationship($relation, $relationName)
-            : null;
+        $generated = $useAlias ? Arr::wrap($this->generateAliasForRelationship($relation, $relationName)) : [];
+        $aliases = [];
+
+        foreach ($tables as $index => $table) {
+            $aliases[] = $this->getCallbackAlias($relation, $table, $callback[$table] ?? null) ?? $generated[$index] ?? null;
+        }
+
+        if (count($tables) === 1) {
+            return $aliases[0];
+        }
+
+        return array_filter($aliases) ? $aliases : null;
+    }
+
+    private function getCallbackAlias(Relation $relation, string $table, ?callable $callback): ?string
+    {
+        if (!$callback) {
+            return null;
+        }
+
+        $callback($fakeJoinCallback = new FakeJoinCallback($relation->getBaseQuery(), 'inner', $table));
+
+        return $fakeJoinCallback->getAlias();
     }
 
     /**

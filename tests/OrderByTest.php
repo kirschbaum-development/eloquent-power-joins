@@ -266,4 +266,20 @@ class OrderByTest extends TestCase
 
         $this->assertEquals([$two->id, $one->id], $query->get()->modelKeys());
     }
+
+    /** @test */
+    public function test_order_by_with_callbacks()
+    {
+        $second = factory(Comment::class)->create(['votes' => 2])->post;
+        $first = factory(Comment::class)->create(['votes' => 1])->post;
+        $post = fn (string $sort, $aliases) => Post::orderByPowerJoins($sort, aliases: $aliases)->get()->modelKeys();
+        $user = fn (string $sort, $aliases) => User::orderByPowerJoins($sort, aliases: $aliases)->get()->modelKeys();
+
+        $this->assertEquals([$first->id, $second->id], $post('comments.votes', fn ($join) => $join->as('c')));
+        $this->assertEquals([$first->id, $second->id], $post('comments.votes', ['comments' => 'c']));
+        $this->assertEquals([$first->id], $post('comments.votes', fn ($join) => $join->where('comments.votes', 1)));
+        $this->assertEquals([$first->user_id], $user('posts.comments.votes', ['comments' => fn ($join) => $join->where('comments.votes', 1)]));
+        $this->assertEquals([$first->user_id, $second->user_id], $user('posts.comments.votes', ['posts' => fn ($join) => $join->as('p')]));
+        $this->assertEquals([$first->user_id, $second->user_id], $user('posts.comments.votes', ['posts.comments' => fn ($join) => $join->as('c')]));
+    }
 }

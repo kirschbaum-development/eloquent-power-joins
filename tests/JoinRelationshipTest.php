@@ -14,6 +14,7 @@ use Kirschbaum\PowerJoins\Tests\Models\Post;
 use Kirschbaum\PowerJoins\Tests\Models\Tag;
 use Kirschbaum\PowerJoins\Tests\Models\User;
 use Kirschbaum\PowerJoins\Tests\Models\UserProfile;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
 
 class JoinRelationshipTest extends TestCase
@@ -1285,5 +1286,37 @@ class JoinRelationshipTest extends TestCase
             'where "p"."published" = ?',
             $query
         );
+    }
+
+    public static function callbackFormats(): array
+    {
+        $published = fn ($join) => $join->where('posts.published', true);
+
+        return [
+            'relationship name' => [User::class, 'posts', ['posts' => $published]],
+            'relationship name different from the table' => [User::class, 'postsWithTrashed', ['postsWithTrashed' => $published]],
+            'many to many relationship name' => [Group::class, 'recentPosts', ['recentPosts' => $published]],
+            'many to many relationship name and pivot table' => [Group::class, 'recentPosts', [
+                'recentPosts' => $published,
+                'post_groups' => fn ($join) => $join->whereNotNull('post_groups.assigned_at'),
+            ]],
+            'grouped by relationship' => [Group::class, 'posts', ['posts' => ['posts' => $published]]],
+            'full nested path' => [User::class, 'posts.comments', ['posts.comments' => fn ($join) => $join->where('comments.approved', true)]],
+            'shared with other joins' => [User::class, 'posts', ['posts' => $published, 'comments' => fn ($join) => $join->where('comments.id', 0)]],
+        ];
+    }
+
+    /** @test */
+    #[DataProvider('callbackFormats')]
+    public function test_callback_formats(string $model, string $relationship, array $callback)
+    {
+        foreach ([true, false] as $matches) {
+            $post = factory(Post::class)->create(['published' => $matches]);
+            factory(Comment::class)->create(['post_id' => $post->id, 'approved' => $matches]);
+            factory(Group::class)->create()->posts()->attach($post, ['assigned_at' => now()]);
+        }
+
+        $this->assertCount(1, $model::joinRelationship($relationship, $callback)->get());
+        $this->assertCount(1, $model::powerJoinWhereHas($relationship, $callback)->get());
     }
 }

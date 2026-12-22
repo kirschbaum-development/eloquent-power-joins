@@ -11,6 +11,7 @@ use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Database\Query\Expression;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use Kirschbaum\PowerJoins\JoinsHelper;
 use Kirschbaum\PowerJoins\PowerJoinClause;
 use Kirschbaum\PowerJoins\StaticCache;
@@ -277,6 +278,10 @@ class JoinRelationship
             bool $disableExtraConditions = false,
             ?string $morphable = null,
         ) {
+            if ($callback && !is_array($callback)) {
+                throw new InvalidArgumentException("Joining the nested relationship [{$relationships}] requires an array of callbacks, using the relationship names as keys.");
+            }
+
             $relations = explode('.', $relationships);
             $joinHelper = JoinsHelper::make($this->getModel());
             /** @var Relation */
@@ -331,8 +336,9 @@ class JoinRelationship
                         : "{$relation->getQuery()->getModel()->getTable()}.{$relationName}";
                 }
 
-                if ($useAlias) {
-                    StaticCache::setTableAliasForModel($relation->getModel(), $alias);
+                // The next relationship joins on the related table, which is the last alias.
+                if ($relatedAlias = is_array($alias) ? end($alias) : $alias) {
+                    StaticCache::setTableAliasForModel($relation->getModel(), $relatedAlias);
                 }
 
                 if ($joinHelper->relationshipAlreadyJoined($this->getModel(), $relationJoinCache)) {
@@ -575,19 +581,32 @@ class JoinRelationship
 
             /** @var Relation */
             $latestRelation = null;
+            $callbackIgnored = is_callable($callback);
 
             foreach ($relations as $index => $relation) {
                 $relationName = $relation;
 
                 $relation = $this->getRelationWithoutConstraintsProxy($relationName, $latestRelation?->getModel());
 
-                $relation->performJoinForEloquentPowerJoins($this, 'leftPowerJoin', is_callable($callback) ? $callback : $callback[$relationName] ?? null);
+                if (is_callable($callback)) {
+                    // The closure may use columns that are not joined yet, so many to many relationships need the array syntax.
+                    $relationCallback = $relation instanceof BelongsToMany ? null : $callback;
+                    $callbackIgnored = $callbackIgnored && !$relationCallback;
+                } else {
+                    $relationCallback = $callback[$relationName] ?? null;
+                }
+
+                $relation->performJoinForEloquentPowerJoins($this, 'leftPowerJoin', $relationCallback);
 
                 if (count($relations) === ($index + 1)) {
                     $relation->performHavingForEloquentPowerJoins($this, $operator, $count);
                 }
 
                 $latestRelation = $relation;
+            }
+
+            if ($callbackIgnored) {
+                throw new InvalidArgumentException('Nested many to many relationships require an array of callbacks, using the relationship names as keys.');
             }
 
             return $this;

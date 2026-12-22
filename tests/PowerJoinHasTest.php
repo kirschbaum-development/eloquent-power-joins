@@ -2,6 +2,7 @@
 
 namespace Kirschbaum\PowerJoins\Tests;
 
+use InvalidArgumentException;
 use Kirschbaum\PowerJoins\Tests\Models\Comment;
 use Kirschbaum\PowerJoins\Tests\Models\Group;
 use Kirschbaum\PowerJoins\Tests\Models\Image;
@@ -115,6 +116,14 @@ class PowerJoinHasTest extends TestCase
         $this->assertCount(1, User::powerJoinWhereHas('posts.comments', callback: [
             'posts' => fn ($query) => $query->where('posts.published', true),
         ])->get());
+
+        $filter = new class {
+            public function published($join)
+            {
+                $join->where('posts.published', true);
+            }
+        };
+        $this->assertCount(1, User::powerJoinWhereHas('posts.comments', [$filter, 'published'])->get());
     }
 
     /** @test */
@@ -175,6 +184,29 @@ class PowerJoinHasTest extends TestCase
             $powerJoinQuery->toSql()
         );
         $this->assertCount(1, $powerJoinQuery->get());
+    }
+
+    /** @test */
+    public function test_where_has_with_joins_and_closure_on_belongs_to_many_relationships()
+    {
+        [$user1, $user2] = factory(User::class)->times(2)->create();
+        [$group1, $group2] = factory(Group::class)->times(2)->create();
+        $user1->groups()->attach($group1);
+        $user2->groups()->attach($group2);
+        $group1->posts()->attach(factory(Post::class)->state('published')->create(['user_id' => $user1->id]));
+        $group2->posts()->attach(factory(Post::class)->state('unpublished')->create(['user_id' => $user2->id]));
+
+        $published = fn ($join) => $join->where('posts.published', true);
+
+        $this->assertEquals([$group1->id], Group::powerJoinWhereHas('posts', $published)->pluck('groups.id')->all());
+        $this->assertEquals([$group2->id], Group::powerJoinDoesntHave('posts', callback: $published)->pluck('groups.id')->all());
+        $this->assertEquals([$user1->id], User::powerJoinWhereHas('groups.posts', ['posts' => $published])->pluck('users.id')->all());
+
+        // the closure only reaches the relationships which are not many to many
+        $this->assertEquals([$group1->id], Group::powerJoinWhereHas('posts.user', fn ($join) => $join->where('users.id', $user1->id))->pluck('groups.id')->all());
+
+        $this->expectException(InvalidArgumentException::class);
+        User::powerJoinWhereHas('groups.posts', $published);
     }
 
     public function test_power_join_has_with_morph_to()

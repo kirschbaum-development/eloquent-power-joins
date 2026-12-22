@@ -101,6 +101,11 @@ class RelationshipsExtraMethods
     public function performJoinForEloquentPowerJoins()
     {
         return function ($builder, $joinType = 'leftJoin', $callback = null, $alias = null, bool $disableExtraConditions = false, ?string $morphable = null) {
+            // A closure without a table name applies to the related table, not to the pivot table.
+            if ($callback instanceof Closure && $this instanceof BelongsToMany) {
+                $callback = [$this->getModel()->getTable() => $callback];
+            }
+
             return match (true) {
                 $this instanceof MorphToMany => $this->performJoinForEloquentPowerJoinsForMorphToMany($builder, $joinType, $callback, $alias, $disableExtraConditions),
                 $this instanceof BelongsToMany => $this->performJoinForEloquentPowerJoinsForBelongsToMany($builder, $joinType, $callback, $alias, $disableExtraConditions),

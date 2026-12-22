@@ -41,6 +41,16 @@ Post::orderByPowerJoinsCount('comments.id', 'desc');
 
 `joinRelationship()` keeps filters defined on the relationship, including `whereIn()`, grouped conditions and `whereHas()`. For joins through another table, qualify intermediate columns (for example, `posts.published`) to put intermediate-only filters on the first join. Leave raw SQL out of aliased multi-table filters: Power Joins does not rewrite table names inside SQL strings.
 
+Conditions for a single relationship can be a closure. On many-to-many relationships it applies to the related table. Nested relationships need an array of callbacks, and anything else throws an `InvalidArgumentException`:
+
+```php
+Group::joinRelationship('posts', fn ($join) => $join->where('posts.published', true));
+
+User::joinRelationship('posts.comments', [
+    'comments' => fn ($join) => $join->where('comments.approved', true),
+]);
+```
+
 ## Documentation
 
 You'll find the full documentation on [our documentation site](https://docs.kirschbaumdevelopment.com/projects/eloquent-power-joins/).

@@ -267,6 +267,9 @@ class JoinRelationshipUsingAliasTest extends TestCase
         $query = User::joinRelationship('groups', $alias)->joinRelationship('groups.posts', $alias);
         $sql = $query->toSql();
         $this->assertQueryContains('inner join "posts" as "post_alias" on "post_alias"."id" = "post_groups_alias"."post_id"', $sql);
+        $this->assertQueryContains('"post_groups_alias"."group_id" = "groups_alias"."id"', $sql);
+        $this->assertQueryContains('join "group_members"', $sql, times: 1);
+        $this->assertCount(0, $query->get());
     }
 
     /** @test */

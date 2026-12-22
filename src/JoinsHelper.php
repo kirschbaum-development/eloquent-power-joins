@@ -184,6 +184,11 @@ class JoinsHelper
     public function getAliasName(bool $useAlias, Relation $relation, string $relationName, string $tableName, $callback): string|array|null
     {
         if ($callback) {
+            // A closure sets the alias of the related table, so the pivot table only gets a generated one.
+            if ($callback instanceof Closure && $relation instanceof BelongsToMany && $tableName === $relation->getTable()) {
+                return $useAlias ? $this->generateAliasForRelationship($relation, $relationName)[0] : null;
+            }
+
             if (is_callable($callback)) {
                 $fakeJoinCallback = new FakeJoinCallback($relation->getBaseQuery(), 'inner', $tableName);
                 $callback($fakeJoinCallback);

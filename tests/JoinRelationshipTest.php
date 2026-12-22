@@ -4,14 +4,17 @@ namespace Kirschbaum\PowerJoins\Tests;
 
 use Exception;
 use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
 use Kirschbaum\PowerJoins\PowerJoinClause;
 use Kirschbaum\PowerJoins\Tests\Models\Category;
 use Kirschbaum\PowerJoins\Tests\Models\Comment;
 use Kirschbaum\PowerJoins\Tests\Models\Group;
 use Kirschbaum\PowerJoins\Tests\Models\Image;
 use Kirschbaum\PowerJoins\Tests\Models\Post;
+use Kirschbaum\PowerJoins\Tests\Models\Tag;
 use Kirschbaum\PowerJoins\Tests\Models\User;
 use Kirschbaum\PowerJoins\Tests\Models\UserProfile;
+use PHPUnit\Framework\Attributes\TestWith;
 
 class JoinRelationshipTest extends TestCase
 {
@@ -1043,6 +1046,53 @@ class JoinRelationshipTest extends TestCase
         );
 
         $this->assertCount(1, $nestedUserImages);
+    }
+
+    /** @test */
+    public function test_join_belongs_to_many_with_closure()
+    {
+        [$group, $otherGroup] = factory(Group::class, 2)->create();
+        $published = factory(Post::class)->state('published')->create();
+        $unpublished = factory(Post::class)->state('unpublished')->create();
+        $group->posts()->attach($published);
+        $otherGroup->posts()->attach($unpublished);
+
+        $closure = fn ($join) => $join->where('posts.published', true);
+
+        $this->assertEquals([$group->id], Group::joinRelationship('posts', $closure)->pluck('groups.id')->all());
+        $this->assertEquals([$group->id], Group::joinRelationship('posts.user', ['posts' => $closure])->pluck('groups.id')->all());
+
+        foreach ([
+            Group::joinRelationship('posts', 'p')->where('p.published', true),
+            Group::joinRelationship('posts', fn ($join) => $join->as('p')->where('published', true)),
+            Group::joinRelationshipUsingAlias('posts', fn ($join) => $join->as('p')->where('published', true)),
+        ] as $query) {
+            $this->assertEquals([$group->id], $query->pluck('groups.id')->all());
+        }
+    }
+
+    /** @test */
+    public function test_join_morph_to_many_with_closure()
+    {
+        [$post, $otherPost] = factory(Post::class, 2)->create();
+        [$tag, $otherTag] = factory(Tag::class, 2)->create();
+        $post->tags()->attach($tag);
+        $otherPost->tags()->attach($otherTag);
+
+        $query = Post::joinRelationship('tags', fn ($join) => $join->where('tags.id', $tag->id));
+
+        $this->assertEquals([$post->id], $query->pluck('posts.id')->all());
+    }
+
+    /** @test */
+    #[TestWith(['closure'])]
+    #[TestWith(['alias'])]
+    public function test_nested_join_requires_callbacks_by_relationship(string $type)
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('posts.comments');
+
+        User::joinRelationship('posts.comments', $type === 'alias' ? 'comments_alias' : fn ($join) => $join->where('comments.approved', true));
     }
 
     /** @test */

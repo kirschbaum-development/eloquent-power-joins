@@ -4,14 +4,17 @@ namespace Kirschbaum\PowerJoins\Tests;
 
 use Exception;
 use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
 use Kirschbaum\PowerJoins\PowerJoinClause;
 use Kirschbaum\PowerJoins\Tests\Models\Category;
 use Kirschbaum\PowerJoins\Tests\Models\Comment;
 use Kirschbaum\PowerJoins\Tests\Models\Group;
 use Kirschbaum\PowerJoins\Tests\Models\Image;
 use Kirschbaum\PowerJoins\Tests\Models\Post;
+use Kirschbaum\PowerJoins\Tests\Models\Tag;
 use Kirschbaum\PowerJoins\Tests\Models\User;
 use Kirschbaum\PowerJoins\Tests\Models\UserProfile;
+use PHPUnit\Framework\Attributes\TestWith;
 
 class JoinRelationshipTest extends TestCase
 {
@@ -1043,6 +1046,171 @@ class JoinRelationshipTest extends TestCase
         );
 
         $this->assertCount(1, $nestedUserImages);
+    }
+
+    /** @test */
+    public function test_join_through_morph_to_relationship()
+    {
+        [$user, $otherUser] = factory(User::class, 2)->create();
+        $otherPost = factory(Post::class)->create(['user_id' => $otherUser->id]);
+        $post = factory(Post::class)->create(['user_id' => $user->id]);
+        $image = factory(Image::class)->state('owner:post')->create(['imageable_id' => $post->id]);
+        $otherImage = factory(Image::class)->state('owner:post')->create(['imageable_id' => $otherPost->id]);
+        factory(Image::class)->state('owner:user')->create(['imageable_id' => $user->id]);
+
+        $query = Image::query()->joinRelationship('imageable.user', [
+            'user' => fn ($join) => $join->where('users.id', $user->id),
+        ], morphable: Post::class);
+
+        $this->assertQueryContains('inner join "users" on "posts"."user_id" = "users"."id"', $query->toSql());
+        $this->assertEquals([$image->id], $query->pluck('images.id')->all());
+
+        $query = Image::query()->joinRelationship('imageable.user', [
+            'imageable' => fn ($join) => $join->as('owner'),
+        ], morphable: Post::class);
+
+        $this->assertQueryContains('on "owner"."user_id" = ', $query->toSql());
+        $this->assertEqualsCanonicalizing([$image->id, $otherImage->id], $query->pluck('images.id')->all());
+
+        // the callback gets the morphable table, not the table of the morphTo relationship
+        $alias = fn ($join) => $join->as("my_{$join->tableName}");
+
+        foreach ([
+            Image::joinRelationship('imageable', $alias, morphable: Post::class),
+            Image::joinRelationship('imageable.user', ['imageable' => $alias], morphable: Post::class),
+        ] as $query) {
+            $this->assertEquals([$image->id], $query->where('my_posts.id', $post->id)->pluck('images.id')->all());
+        }
+    }
+
+    /** @test */
+    public function test_join_through_morph_to_relationship_with_aliased_parent()
+    {
+        [$user, $otherUser] = factory(User::class, 2)->create();
+        factory(Post::class)->create(['user_id' => $user->id]);
+        $userImage = factory(Image::class)->state('owner:user')->create(['imageable_id' => $user->id]);
+        factory(Image::class)->state('owner:user')->create(['imageable_id' => $otherUser->id]);
+
+        $queries = [
+            // users is the main table and the morphable table
+            User::joinRelationshipUsingAlias('images.imageable.posts', morphable: User::class),
+            User::joinRelationship('images.imageable.posts', [
+                'images' => fn ($join) => $join->as('i'),
+                'imageable' => fn ($join) => $join->as('owner'),
+            ], morphable: User::class),
+        ];
+
+        foreach ($queries as $query) {
+            $this->assertEquals([$user->id], $query->pluck('users.id')->all());
+        }
+
+        $query = Image::from('images as i')->joinRelationship('imageable.posts', morphable: User::class);
+        $this->assertEquals([$userImage->id], $query->get()->modelKeys());
+
+        // a single morphTo keeps the name of the morphable table
+        $query = Image::joinRelationshipUsingAlias('imageable', morphable: User::class)->where('users.id', $user->id);
+        $this->assertEquals([$userImage->id], $query->pluck('images.id')->all());
+    }
+
+    /** @test */
+    public function test_join_morph_to_relationship_with_different_morphable_classes()
+    {
+        $group = factory(Group::class)->create();
+        $user = factory(User::class)->create();
+        $user->groups()->attach($group);
+        $comment = factory(Comment::class)->create();
+        $userImage = factory(Image::class)->state('owner:user')->create(['imageable_id' => $user->id]);
+        $postImage = factory(Image::class)->state('owner:post')->create(['imageable_id' => $comment->post_id]);
+
+        $query = Image::leftJoinRelationship('imageable', morphable: Post::class)
+            ->leftJoinRelationship('imageable.comments', morphable: Post::class)
+            ->leftJoinRelationship('imageable.groups', morphable: User::class);
+
+        $this->assertQueryContains('join "posts"', $query->toSql(), times: 1);
+        $this->assertEquals([$userImage->id], $query->clone()->where('groups.id', $group->id)->pluck('images.id')->all());
+        $this->assertEquals([$postImage->id], $query->clone()->where('comments.id', $comment->id)->pluck('images.id')->all());
+
+        // morphable classes with the same table need different aliases
+        $otherUser = new class extends User {};
+        $otherImage = factory(Image::class)->create(['imageable_id' => $user->id, 'imageable_type' => $otherUser->getMorphClass()]);
+
+        $query = Image::leftJoinRelationship('imageable.groups', morphable: User::class)
+            ->leftJoinRelationship('imageable.groups', [
+                'imageable' => fn ($join) => $join->as('other'),
+                'groups' => fn ($join) => $join->as('other_groups'),
+            ], morphable: $otherUser::class);
+
+        $this->assertEquals([$userImage->id], $query->clone()->where('groups.id', $group->id)->pluck('images.id')->all());
+        $this->assertEquals([$otherImage->id], $query->clone()->where('other_groups.id', $group->id)->pluck('images.id')->all());
+
+        // without them the second join is kept, so the database rejects it instead of using the wrong class
+        foreach (['imageable', 'imageable.groups'] as $relation) {
+            $query = Image::leftJoinRelationship($relation, morphable: User::class)
+                ->leftJoinRelationship($relation, morphable: $otherUser::class);
+
+            $this->assertQueryContains('join "users"', $query->toSql(), times: 2);
+        }
+    }
+
+    /** @test */
+    public function test_join_belongs_to_many_with_closure()
+    {
+        [$group, $otherGroup] = factory(Group::class, 2)->create();
+        $published = factory(Post::class)->state('published')->create();
+        $unpublished = factory(Post::class)->state('unpublished')->create();
+        $group->posts()->attach($published);
+        $otherGroup->posts()->attach($unpublished);
+
+        $closure = fn ($join) => $join->where('posts.published', true);
+
+        $this->assertEquals([$group->id], Group::joinRelationship('posts', $closure)->pluck('groups.id')->all());
+        $this->assertEquals([$group->id], Group::joinRelationship('posts.user', ['posts' => $closure])->pluck('groups.id')->all());
+
+        foreach ([
+            Group::joinRelationship('posts', 'p')->where('p.published', true),
+            Group::joinRelationship('posts', fn ($join) => $join->as('p')->where('published', true)),
+            // the pivot table is joined twice, so it needs its own aliases
+            Group::joinRelationshipUsingAlias('posts', fn ($join) => $join->as('p')->where('published', true))
+                ->joinRelationshipUsingAlias('posts', fn ($join) => $join->as('q')),
+            Group::joinRelationship('posts', [$this, 'published']),
+            Group::joinRelationship('posts.user', ['posts' => [$this, 'published']]),
+        ] as $query) {
+            $this->assertEquals([$group->id], $query->pluck('groups.id')->all());
+        }
+    }
+
+    public function published($join)
+    {
+        $join->as('p')->where('posts.published', true);
+    }
+
+    /** @test */
+    public function test_join_morph_to_many_with_closure()
+    {
+        [$post, $otherPost] = factory(Post::class, 2)->create();
+        [$tag, $otherTag] = factory(Tag::class, 2)->create();
+        $post->tags()->attach($tag);
+        $otherPost->tags()->attach($otherTag);
+
+        $query = Post::joinRelationship('tags', fn ($join) => $join->where('tags.id', $tag->id));
+
+        $this->assertEquals([$post->id], $query->pluck('posts.id')->all());
+    }
+
+    /** @test */
+    #[TestWith(['closure'])]
+    #[TestWith(['alias'])]
+    #[TestWith(['array callable'])]
+    public function test_nested_join_requires_callbacks_by_relationship(string $type)
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('posts.comments');
+
+        User::joinRelationship('posts.comments', match ($type) {
+            'closure' => fn ($join) => $join->where('comments.approved', true),
+            'alias' => 'comments_alias',
+            'array callable' => [$this, 'published'],
+        });
     }
 
     /** @test */

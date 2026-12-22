@@ -4,9 +4,11 @@ namespace Kirschbaum\PowerJoins;
 
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Database\Eloquent\Relations\HasOneOrManyThrough;
+use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use WeakMap;
 
@@ -153,6 +155,16 @@ class JoinsHelper
     }
 
     /**
+     * Get the alias of the main table (e.g. "posts as p") from the query.
+     */
+    public static function getMainTableAlias($query): ?string
+    {
+        $from = $query->getQuery()->from;
+
+        return is_string($from) && preg_match('/^.+\s+as\s+["\'\`]?(.+?)["\'\`]?$/i', $from, $matches) ? $matches[1] : null;
+    }
+
+    /**
      * Format the join callback.
      */
     public function formatJoinCallback($callback)
@@ -179,11 +191,24 @@ class JoinsHelper
     }
 
     /**
+     * Get the model being joined. A morphTo relationship only knows it through the morphable class.
+     */
+    public function getRelatedModel(Relation $relation, ?string $morphable): Model
+    {
+        return $relation instanceof MorphTo && $morphable ? new $morphable() : $relation->getModel();
+    }
+
+    /**
      * Get the join alias name from all the different options.
      */
     public function getAliasName(bool $useAlias, Relation $relation, string $relationName, string $tableName, $callback): string|array|null
     {
         if ($callback) {
+            // A single callback can only alias the related table, so the pivot table needs its own alias, if requested.
+            if (is_callable($callback) && $relation instanceof BelongsToMany && $tableName === $relation->getTable()) {
+                return $useAlias ? $this->generateAliasForRelationship($relation, $relationName)[0] : null;
+            }
+
             if (is_callable($callback)) {
                 $fakeJoinCallback = new FakeJoinCallback($relation->getBaseQuery(), 'inner', $tableName);
                 $callback($fakeJoinCallback);

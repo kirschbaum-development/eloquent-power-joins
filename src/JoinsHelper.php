@@ -167,9 +167,9 @@ class JoinsHelper
             return is_string($baseQuery->from) && preg_match('/^.+\s+as\s+["\'\`]?(.+?)["\'\`]?$/i', $baseQuery->from, $matches) ? $matches[1] : null;
         }
 
-        // Raw SQL has an alias when it is a single table or a single subquery.
+        // Raw SQL has an alias when it is a single table or a single subquery. Quoted text can have any parentheses.
         $sql = (string) $baseQuery->from->getValue($baseQuery->getGrammar());
-        if (!preg_match('/^\s*(?:[^\s,()]+|(\((?:[^()]++|(?1))*+\)))\s+as\s+["\'\`\[]?([^\s,()"\'\`\]]+)["\'\`\]]?\s*$/i', $sql, $matches)) {
+        if (!preg_match('/^\s*(?:[^\s,()]+|(\((?:[^()"\'`]++|\'[^\']*+\'|"[^"]*+"|`[^`]*+`|(?1))*+\)))\s+as\s+["\'\`\[]?([^\s,()"\'\`\]]+)["\'\`\]]?\s*$/i', $sql, $matches)) {
             return null;
         }
 

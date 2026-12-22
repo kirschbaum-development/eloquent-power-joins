@@ -55,6 +55,12 @@ An `orWhere()` after the first condition of a callback stays inside parentheses,
 
 When the join has an alias, you can keep using the table name in the callback, except in raw SQL. If the table is joined to itself, the table name in a column comparison or a subquery means the parent table.
 
+Joins use the alias of the main table, also when it comes from `fromSub()` or from a raw table or subquery with `as`:
+
+```php
+Comment::fromSub(Comment::where('approved', true), 'c')->joinRelationship('post');
+```
+
 You can also keep joining after a `morphTo` relationship, using the `morphable` model:
 
 ```php

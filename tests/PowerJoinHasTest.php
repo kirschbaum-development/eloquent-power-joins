@@ -359,4 +359,34 @@ class PowerJoinHasTest extends TestCase
 
         User::powerJoinHas('posts.comments', callback: 'p');
     }
+
+    /** @test */
+    public function test_nested_power_join_has_with_morph_to()
+    {
+        $post = factory(Post::class)->create();
+        factory(Post::class)->create();
+        $user = factory(User::class)->create();
+        $userImage = factory(Image::class)->state('owner:user')->create(['imageable_id' => $post->user_id]);
+        $postImage = factory(Image::class)->state('owner:post')->create(['imageable_id' => $post->id]);
+        factory(Image::class)->state('owner:user')->create(['imageable_id' => $user->id]);
+        $has = fn (string $model, string $relationship, string $morphable, $callback = null) => $model::powerJoinHas($relationship, callback: $callback, morphable: $morphable)->get()->modelKeys();
+
+        $this->assertEquals([$userImage->id], $has(Image::class, 'imageable.posts', User::class));
+        $this->assertEquals([$postImage->id], $has(Image::class, 'imageable.user', Post::class));
+        $this->assertEquals([$post->id], $has(Post::class, 'images.imageable', Post::class, ['imageable' => 'p']));
+        $this->assertEquals([$userImage->id], $has(Image::class, 'imageable.posts', User::class, ['imageable' => 'u']));
+    }
+
+    /** @test */
+    public function test_power_join_has_with_or()
+    {
+        [$withPost, $withComment, $withNothing] = factory(User::class, 3)->create();
+        $post = factory(Post::class)->create(['user_id' => $withPost->id]);
+        factory(Comment::class)->create(['user_id' => $withComment->id, 'post_id' => $post->id]);
+        $ids = fn ($query) => $query->whereKey([$withPost->id, $withComment->id, $withNothing->id])->orderBy('users.id')->get()->modelKeys();
+
+        $this->assertEquals([$withPost->id, $withComment->id], $ids(User::powerJoinHas('posts')->powerJoinHas('comments', '>=', 1, 'or')));
+        $this->assertEquals([$withPost->id, $withNothing->id], $ids(User::powerJoinHas('posts')->powerJoinDoesntHave('comments', 'or')));
+        $this->assertEquals([$withPost->id, $withComment->id], $ids(User::powerJoinHas('comments')->powerJoinHas('posts.category', '>=', 1, 'or')));
+    }
 }

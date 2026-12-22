@@ -6,6 +6,7 @@ use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Database\Query\Expression;
@@ -284,15 +285,15 @@ class JoinRelationship
 
             $relations = explode('.', $relationships);
             $joinHelper = JoinsHelper::make($this->getModel());
-            /** @var Relation */
-            $latestRelation = null;
+            /** @var ?Model */
+            $latestModel = null;
 
             $part = [];
             foreach ($relations as $relationName) {
                 $part[] = $relationName;
                 $fullRelationName = join('.', $part);
 
-                $relation = $this->getRelationWithoutConstraintsProxy($relationName, $latestRelation?->getModel());
+                $relation = $this->getRelationWithoutConstraintsProxy($relationName, $latestModel);
                 $relationCallback = null;
 
                 if ($callback && is_array($callback) && isset($callback[$relationName])) {
@@ -303,8 +304,9 @@ class JoinRelationship
                     $relationCallback = $callback[$fullRelationName];
                 }
 
+                // Joins of morphTo relationships only use the aliases set in the callback.
                 $alias = $joinHelper->getAliasName(
-                    $useAlias,
+                    $useAlias && !$relation instanceof MorphTo,
                     $relation,
                     $relationName,
                     $relation->getQuery()->getModel()->getTable(),
@@ -327,23 +329,24 @@ class JoinRelationship
                 $useAlias = $alias ? true : $useAlias;
 
                 if ($alias) {
-                    $relationJoinCache = $latestRelation
-                        ? "{$aliasString}.{$relation->getQuery()->getModel()->getTable()}.{$latestRelation->getModel()->getTable()}.{$relationName}"
+                    $relationJoinCache = $latestModel
+                        ? "{$aliasString}.{$relation->getQuery()->getModel()->getTable()}.{$latestModel->getTable()}.{$relationName}"
                         : "{$aliasString}.{$relation->getQuery()->getModel()->getTable()}.{$relationName}";
                 } else {
-                    $relationJoinCache = $latestRelation
-                        ? "{$relation->getQuery()->getModel()->getTable()}.{$latestRelation->getModel()->getTable()}.{$relationName}"
+                    $relationJoinCache = $latestModel
+                        ? "{$relation->getQuery()->getModel()->getTable()}.{$latestModel->getTable()}.{$relationName}"
                         : "{$relation->getQuery()->getModel()->getTable()}.{$relationName}";
                 }
 
+                // A morphTo relationship only knows its related model through the morphable class.
+                $latestModel = $relation instanceof MorphTo && $morphable ? new $morphable() : $relation->getModel();
+
                 // The next relationship joins on the related table, which is the last alias.
                 if ($relatedAlias = is_array($alias) ? end($alias) : $alias) {
-                    StaticCache::setTableAliasForModel($relation->getModel(), $relatedAlias);
+                    StaticCache::setTableAliasForModel($latestModel, $relatedAlias);
                 }
 
                 if ($joinHelper->relationshipAlreadyJoined($this->getModel(), $relationJoinCache)) {
-                    $latestRelation = $relation;
-
                     continue;
                 }
 
@@ -356,7 +359,6 @@ class JoinRelationship
                     $morphable
                 );
 
-                $latestRelation = $relation;
                 $joinHelper->markRelationshipAsAlreadyJoined($this->getModel(), $relationJoinCache);
             }
 

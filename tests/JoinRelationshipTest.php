@@ -1049,6 +1049,36 @@ class JoinRelationshipTest extends TestCase
     }
 
     /** @test */
+    public function test_join_through_morph_to_relationship()
+    {
+        [$user, $otherUser] = factory(User::class, 2)->create();
+        factory(Post::class)->create(['user_id' => $otherUser->id]);
+        $post = factory(Post::class)->create(['user_id' => $user->id]);
+        $image = factory(Image::class)->state('owner:post')->create(['imageable_id' => $post->id]);
+        factory(Image::class)->state('owner:user')->create(['imageable_id' => $post->id]);
+
+        $query = Image::query()->joinRelationship('imageable.user', [
+            'user' => fn ($join) => $join->where('users.id', $user->id),
+        ], morphable: Post::class);
+
+        $this->assertQueryContains('inner join "users" on "posts"."user_id" = "users"."id"', $query->toSql());
+        $this->assertEquals([$image->id], $query->pluck('images.id')->all());
+
+        // aliases carry over to the relationships after the morphTo
+        $query = Image::query()->joinRelationship('imageable.user', [
+            'imageable' => fn ($join) => $join->as('owner'),
+        ], morphable: Post::class);
+
+        $this->assertQueryContains('on "owner"."user_id" = ', $query->toSql());
+        $this->assertEquals([$image->id], $query->pluck('images.id')->all());
+
+        // users is joined twice, so the second join needs its generated alias
+        $query = Image::query()->joinRelationshipUsingAlias('imageable.posts.user', morphable: User::class);
+        $this->assertCount(0, $query->clone()->where('images.id', $image->id)->get());
+        $this->assertCount(1, $query->get());
+    }
+
+    /** @test */
     public function test_join_belongs_to_many_with_closure()
     {
         [$group, $otherGroup] = factory(Group::class, 2)->create();

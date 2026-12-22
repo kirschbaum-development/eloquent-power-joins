@@ -51,6 +51,12 @@ User::joinRelationship('posts.comments', [
 ]);
 ```
 
+You can also keep joining after a `morphTo` relationship, using the `morphable` model:
+
+```php
+Image::joinRelationship('imageable.user', morphable: Post::class);
+```
+
 ## Documentation
 
 You'll find the full documentation on [our documentation site](https://docs.kirschbaumdevelopment.com/projects/eloquent-power-joins/).

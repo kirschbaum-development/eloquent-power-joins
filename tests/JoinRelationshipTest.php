@@ -1401,4 +1401,74 @@ class JoinRelationshipTest extends TestCase
 
         $this->assertEquals([$post->user_id], $query->joinRelationship('posts')->get()->modelKeys());
     }
+
+    /** @test */
+    public function test_joining_only_the_pivot_table()
+    {
+        [$recent, $old] = factory(Group::class, 2)->create();
+        $post = factory(Post::class)->create();
+        $recent->posts()->attach($post, ['assigned_at' => now()]);
+        $old->posts()->attach($post, ['assigned_at' => now()->subYear()]);
+        factory(Group::class)->create();
+        $assigned = fn ($join) => $join->onlyPivot()->where('post_groups.assigned_at', '>', now()->subDay());
+
+        $query = Group::joinRelationship('posts', fn ($join) => $join->onlyPivot());
+        $this->assertQueryNotContains('join "posts"', $query->toSql());
+        $this->assertEquals([$recent->id, $old->id], $query->orderBy('groups.id')->get()->modelKeys());
+
+        $this->assertEquals([$recent->id], Group::joinRelationship('posts', $assigned)->get()->modelKeys());
+        $this->assertEquals([$recent->id], Group::joinRelationship('posts', ['posts' => $assigned])->get()->modelKeys());
+        $this->assertEquals([$recent->id], Group::joinRelationship('recentPosts', fn ($join) => $join->onlyPivot())->get()->modelKeys());
+        $this->assertCount(3, Group::leftJoinRelationship('posts', fn ($join) => $join->onlyPivot())->get());
+        $this->assertEquals([$post->id], Group::joinRelationship('posts', fn ($join) => $assigned($join->as('pg')))->pluck('pg.post_id')->all());
+        $this->assertCount(2, Group::joinRelationshipUsingAlias('posts', fn ($join) => $join->onlyPivot())->get());
+        $this->assertEquals([$recent->id], Group::joinRelationship('posts', fn ($join) => $join->onlyPivot())->joinRelationship('posts', $assigned)->get()->modelKeys());
+
+        $query = Group::powerJoinHas('posts', callback: $assigned);
+        $this->assertQueryNotContains('join "posts"', $query->toSql());
+        $this->assertEquals([$recent->id], $query->get()->modelKeys());
+    }
+
+    /** @test */
+    public function test_joining_only_the_pivot_table_of_other_relationships()
+    {
+        $post = factory(Post::class)->create();
+        $post->tags()->attach($tag = factory(Tag::class)->create());
+        $comment = factory(Comment::class)->create(['post_id' => $post->id]);
+        // The same key in another morph type can't match.
+        \DB::table('taggables')->insert(['tag_id' => $tag->id + 1, 'taggable_id' => $post->id, 'taggable_type' => Comment::class]);
+
+        $this->assertEquals([$tag->id], Post::joinRelationship('tags', fn ($join) => $join->onlyPivot())->pluck('taggables.tag_id')->all());
+        $this->assertEquals([$tag->id], Comment::whereKey($comment->id)->joinRelationship('post.tags', ['tags' => fn ($join) => $join->onlyPivot()])->pluck('taggables.tag_id')->all());
+
+        [$group, $parent] = factory(Group::class, 2)->create();
+        $group->parentGroups()->attach($parent);
+        $this->assertEquals([$parent->id], Group::joinRelationship('parentGroups', fn ($join) => $join->onlyPivot())->pluck('group_parent.group_id')->all());
+    }
+
+    public static function relationshipsThatNeedTheRelatedTable(): array
+    {
+        $onlyPivot = fn ($join) => $join->onlyPivot();
+
+        return [
+            'not many to many' => [User::class, 'posts', $onlyPivot],
+            'through' => [User::class, 'commentsThroughPosts', $onlyPivot],
+            'followed by another relationship' => [Group::class, 'posts.comments', ['posts' => $onlyPivot]],
+            'conditions on the related table' => [Group::class, 'publishedPosts', $onlyPivot],
+        ];
+    }
+
+    /** @test */
+    #[DataProvider('relationshipsThatNeedTheRelatedTable')]
+    public function test_only_pivot_does_not_ignore_the_related_table(string $model, string $relationship, callable|array $callback)
+    {
+        foreach (['joinRelationship', 'powerJoinWhereHas'] as $method) {
+            try {
+                $model::$method($relationship, $callback);
+                $this->fail("{$method} should not leave out the related table.");
+            } catch (InvalidArgumentException $exception) {
+                $this->assertStringContainsString('onlyPivot()', $exception->getMessage());
+            }
+        }
+    }
 }

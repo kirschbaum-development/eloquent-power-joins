@@ -370,6 +370,19 @@ class PowerJoinClause extends JoinClause
         return $this;
     }
 
+    /**
+     * Join only the pivot table of a many to many relationship. The callback is then for the pivot table.
+     */
+    public function onlyPivot(): self
+    {
+        // Only the join of a pivot table has no model.
+        if ($this->model) {
+            throw new InvalidArgumentException('Only many to many relationships can use onlyPivot().');
+        }
+
+        return $this;
+    }
+
     public function left(): self
     {
         return $this->joinType('left');

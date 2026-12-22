@@ -141,6 +141,10 @@ class JoinRelationship
 
             // Different morphable classes are different joins, even if they have the same table.
             $relatedKey = $relation instanceof MorphTo ? $relatedModel::class : $relatedModel->getTable();
+            if (JoinsHelper::joinsOnlyPivot($relatedModel, $relationCallback)) {
+                $relatedKey = $relation->getTable();
+            }
+
             $relationJoinCache = $alias
                 ? "{$aliasString}.{$relatedKey}.{$relationName}"
                 : "{$relatedKey}.{$relationName}";
@@ -287,6 +291,10 @@ class JoinRelationship
                 $useAlias = $alias ? true : $useAlias;
 
                 $relatedKey = $relation instanceof MorphTo ? $relatedModel::class : $relatedModel->getTable();
+                if (JoinsHelper::joinsOnlyPivot($relatedModel, $relationCallback)) {
+                    $joinHelper->ensureLastRelationship($relationships, $fullRelationName);
+                    $relatedKey = $relation->getTable();
+                }
 
                 if ($alias) {
                     $relationJoinCache = $latestModel
@@ -574,6 +582,9 @@ class JoinRelationship
 
                 $relatedModel = $joinHelper->getRelatedModel($relation, $morphable);
                 $relationCallback = $joinHelper->getRelationshipCallback($relation, $relationName, $relatedModel, $relationCallback);
+                if (JoinsHelper::joinsOnlyPivot($relatedModel, $relationCallback)) {
+                    $joinHelper->ensureLastRelationship($relationships, implode('.', array_slice($relations, 0, $index + 1)));
+                }
 
                 $relation->performJoinForEloquentPowerJoins($this, 'leftPowerJoin', $relationCallback, morphable: $morphable);
 

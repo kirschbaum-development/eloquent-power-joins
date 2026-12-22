@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use WeakMap;
 
 class JoinsHelper
@@ -185,6 +186,16 @@ class JoinsHelper
     }
 
     /**
+     * The next relationship needs the related table, which onlyPivot() leaves out.
+     */
+    public function ensureLastRelationship(string $relationships, string $path): void
+    {
+        if ($relationships !== $path) {
+            throw new InvalidArgumentException("The relationship [{$path}] can't use onlyPivot(), because [{$relationships}] needs its related table.");
+        }
+    }
+
+    /**
      * Turn the aliases given as strings into callbacks.
      */
     public function formatJoinCallback($callback)
@@ -214,7 +225,7 @@ class JoinsHelper
     public function getRelationshipCallback(Relation $relation, string $relationName, Model $relatedModel, callable|array|null $callback): callable|array|null
     {
         if (!$this->isCallbackList($callback)) {
-            return $callback;
+            return $this->moveCallbackToPivot($relation, $relatedModel, $callback);
         }
 
         $named = $callback[$relationName] ?? null;
@@ -233,7 +244,41 @@ class JoinsHelper
             $callback[$this->getSingleCallbackTable($relation, $relatedModel)] ??= $named;
         }
 
-        return Arr::only($callback, $tables);
+        return $this->moveCallbackToPivot($relation, $relatedModel, Arr::only($callback, $tables));
+    }
+
+    /**
+     * A callback that uses onlyPivot() is for the pivot table, and `false` skips the join of the related table.
+     */
+    private function moveCallbackToPivot(Relation $relation, Model $relatedModel, callable|array|null $callback): callable|array|null
+    {
+        $table = $relatedModel->getTable();
+        $relatedCallback = is_callable($callback) ? $callback : $callback[$table] ?? null;
+
+        if (!$relation instanceof BelongsToMany || !$relatedCallback || !$this->runFakeCallback($relation, $table, $relatedCallback)->onlyPivot) {
+            return $callback;
+        }
+
+        $pivotCallback = is_callable($callback) ? null : $callback[$relation->getTable()] ?? null;
+
+        return [
+            $relation->getTable() => function (PowerJoinClause $join) use ($pivotCallback, $relatedCallback) {
+                if ($pivotCallback) {
+                    $pivotCallback($join);
+                }
+
+                $relatedCallback($join);
+            },
+            $table => false,
+        ];
+    }
+
+    /**
+     * Whether the callback leaves out the related table of a many to many relationship.
+     */
+    public static function joinsOnlyPivot(Model $relatedModel, callable|array|null $callback): bool
+    {
+        return is_array($callback) && ($callback[$relatedModel->getTable()] ?? null) === false;
     }
 
     private function isCallbackList(mixed $callback): bool
@@ -303,7 +348,8 @@ class JoinsHelper
         $aliases = [];
 
         foreach ($tables as $index => $table) {
-            $aliases[] = $this->getCallbackAlias($relation, $table, $callback[$table] ?? null) ?? $generated[$index] ?? null;
+            $tableCallback = $callback[$table] ?? null;
+            $aliases[] = ($tableCallback ? $this->runFakeCallback($relation, $table, $tableCallback)->getAlias() : null) ?? $generated[$index] ?? null;
         }
 
         if (count($tables) === 1) {
@@ -313,15 +359,19 @@ class JoinsHelper
         return array_filter($aliases) ? $aliases : null;
     }
 
-    private function getCallbackAlias(Relation $relation, string $table, ?callable $callback): ?string
+    /**
+     * Run a callback before the join to know its alias and whether it joins only the pivot table.
+     */
+    private function runFakeCallback(Relation $relation, string $table, callable $callback): FakeJoinCallback
     {
-        if (!$callback) {
-            return null;
-        }
+        $fakeJoinCallback = new FakeJoinCallback($relation->getBaseQuery(), 'inner', $table);
 
-        $callback($fakeJoinCallback = new FakeJoinCallback($relation->getBaseQuery(), 'inner', $table));
+        // Joins inside the callback clear the aliases of the current query.
+        $aliases = StaticCache::$powerJoinAliasesCache ?? null;
+        $callback($fakeJoinCallback);
+        StaticCache::$powerJoinAliasesCache = $aliases ?? new WeakMap();
 
-        return $fakeJoinCallback->getAlias();
+        return $fakeJoinCallback;
     }
 
     /**

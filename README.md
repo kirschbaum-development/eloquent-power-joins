@@ -57,6 +57,12 @@ Conditions added with `orWhere()` stay inside parentheses, so they never bypass 
 
 Joining the same relationship again doesn't add another join. If the second call has a callback, its conditions are added to the existing join. Use an alias to join the relationship twice.
 
+When you only need the pivot table of a many-to-many relationship, `onlyPivot()` leaves the related table out. The callback is then for the pivot table. Soft deleted related rows are included, because that condition needs the related table:
+
+```php
+Group::joinRelationship('posts', fn ($join) => $join->onlyPivot()->where('post_groups.assigned_at', '>', now()->subWeek()));
+```
+
 You can also keep joining after a `morphTo` relationship, using the `morphable` model:
 
 ```php

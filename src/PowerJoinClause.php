@@ -3,6 +3,7 @@
 namespace Kirschbaum\PowerJoins;
 
 use Closure;
+use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
@@ -48,6 +49,16 @@ class PowerJoinClause extends JoinClause
     protected ?array $conditionsBeforeCallback = null;
 
     /**
+     * Whether the running callback asked for the global scopes, or null without a callback.
+     */
+    protected ?bool $addGlobalScopes = null;
+
+    /**
+     * Whether the callback asked to join only the pivot table, or null when the relationship is not many to many.
+     */
+    public ?bool $onlyPivot = null;
+
+    /**
      * Create a new join clause instance.
      */
     public function __construct(Builder $parentQuery, $type, string $table, ?Model $model = null)
@@ -56,8 +67,7 @@ class PowerJoinClause extends JoinClause
 
         $this->model = $model;
         $this->tableName = $table;
-        $this->tableIsAmbiguous = $parentQuery->from === $table
-            || collect($parentQuery->joins)->contains(fn ($join) => $join->table === $table);
+        $this->tableIsAmbiguous = $this->queryUsesTable($parentQuery);
     }
 
     /**
@@ -66,11 +76,13 @@ class PowerJoinClause extends JoinClause
     public function applyCallback(callable $callback, bool $keepLeadingOr = true): self
     {
         $original = $this->conditionsBeforeCallback = $this->wheres;
+        $this->addGlobalScopes = false;
 
         try {
             $callback($this);
         } finally {
-            $this->conditionsBeforeCallback = null;
+            $addGlobalScopes = $this->addGlobalScopes;
+            $this->conditionsBeforeCallback = $this->addGlobalScopes = null;
         }
 
         $added = array_diff_key($this->wheres, $original);
@@ -92,7 +104,7 @@ class PowerJoinClause extends JoinClause
             );
         }
 
-        return $this;
+        return $addGlobalScopes ? $this->groupOrConditions()->withGlobalScopes() : $this;
     }
 
     /**
@@ -104,9 +116,28 @@ class PowerJoinClause extends JoinClause
             $wheres = $this->wheres;
             $this->wheres = [];
             $this->where(fn ($group) => $group->mergeWheres($wheres, []));
+            $this->wheres[0]['hasExistingConditions'] = true;
         }
 
         return $this;
+    }
+
+    /**
+     * Whether the table name means a table of the query. Raw SQL ends with the name or the alias of its table.
+     */
+    private function queryUsesTable(Builder $query): bool
+    {
+        foreach ([$query->from, ...array_column($query->joins ?? [], 'table')] as $table) {
+            if ($table === $this->tableName) {
+                return true;
+            }
+
+            if ($table instanceof Expression && Str::endsWith(rtrim((string) $table->getValue($query->getGrammar()), " \n\"'`]"), $this->tableName)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     protected function useAliasInCallbackCondition(array $where): array
@@ -118,11 +149,8 @@ class PowerJoinClause extends JoinClause
             return $where;
         }
 
-        $usesAlias = $where['type'] === 'Column'
-            && collect([$where['first'], $where['second']])->contains(fn ($column) => is_string($column) && Str::startsWith($column, "{$this->alias}."));
-
         // Comparisons and subqueries can refer to the other table with the same name.
-        if ($usesAlias || ($this->tableIsAmbiguous && ($where['type'] === 'Column' || isset($where['query'])))) {
+        if ($this->tableIsAmbiguous && ($where['type'] === 'Column' || isset($where['query']))) {
             return $where;
         }
 
@@ -160,7 +188,7 @@ class PowerJoinClause extends JoinClause
     }
 
     /**
-     * Apply the global scopes to the joined query.
+     * Apply the global scopes to the joined query. In a callback they are added at the end, so an OR can't bypass them.
      */
     public function withGlobalScopes(): self
     {
@@ -168,17 +196,21 @@ class PowerJoinClause extends JoinClause
             return $this;
         }
 
-        foreach ($this->model->getGlobalScopes() as $scope) {
-            if ($scope instanceof Closure) {
-                $scope->call($this, $this);
-                continue;
-            }
+        if (!is_null($this->addGlobalScopes)) {
+            $this->addGlobalScopes = true;
 
+            return $this;
+        }
+
+        foreach ($this->model->getGlobalScopes() as $scope) {
             if ($scope instanceof SoftDeletingScope) {
                 continue;
             }
 
-            (new $scope())->apply($this, $this->model);
+            $this->applyCallback(
+                fn () => $scope instanceof Closure ? $scope->call($this, $this) : (new $scope())->apply($this, $this->model),
+                keepLeadingOr: false
+            );
         }
 
         return $this;
@@ -233,7 +265,7 @@ class PowerJoinClause extends JoinClause
         }
 
         // The columns of a subquery without a table belong to the table of the subquery.
-        if ($where['type'] === 'Nested' || (isset($where['query']) && $where['query']->from !== $this->tableName)) {
+        if ($where['type'] === 'Nested' || (isset($where['query']) && !$this->queryUsesTable($where['query']))) {
             $where['query'] = $where['query']->clone();
             $where['query']->wheres = array_map(
                 fn (array $condition) => $this->qualifyCondition($condition, $unqualified && $where['type'] === 'Nested'),
@@ -331,12 +363,7 @@ class PowerJoinClause extends JoinClause
             return $this;
         }
 
-        // Preserve the next index so callback predicates stay distinct from existing ones.
-        foreach ($this->wheres as $index => $where) {
-            if ($where['type'] === 'Null' && Str::contains($where['column'], $this->getModel()->getDeletedAtColumn())) {
-                unset($this->wheres[$index]);
-            }
-        }
+        $this->wheres = $this->replaceSoftDeleteConditions($this->wheres, fn () => null);
 
         return $this;
     }
@@ -354,14 +381,11 @@ class PowerJoinClause extends JoinClause
 
         $hasCondition = null;
 
-        $this->wheres = array_map(function ($where) use (&$hasCondition) {
-            if ($where['type'] === 'Null' && Str::contains($where['column'], $this->getModel()->getDeletedAtColumn())) {
-                $where['type'] = 'NotNull';
-                $hasCondition = true;
-            }
+        $this->wheres = $this->replaceSoftDeleteConditions($this->wheres, function ($where) use (&$hasCondition) {
+            $hasCondition = true;
 
-            return $where;
-        }, $this->wheres);
+            return ['type' => 'NotNull'] + $where;
+        });
 
         if (!$hasCondition) {
             $this->whereNotNull($this->getModel()->getQualifiedDeletedAtColumn());
@@ -375,12 +399,35 @@ class PowerJoinClause extends JoinClause
      */
     public function onlyPivot(): self
     {
-        // Only the join of a pivot table has no model.
-        if ($this->model) {
+        if (is_null($this->onlyPivot)) {
             throw new InvalidArgumentException('Only many to many relationships can use onlyPivot().');
         }
 
+        $this->onlyPivot = true;
+
         return $this;
+    }
+
+    /**
+     * Replace the soft delete conditions, or remove them when the replacement is null.
+     */
+    private function replaceSoftDeleteConditions(array $wheres, Closure $replace): array
+    {
+        foreach ($wheres as $index => $where) {
+            if ($where['type'] === 'Null' && Str::contains($where['column'], $this->getModel()->getDeletedAtColumn())) {
+                $wheres[$index] = $replace($where);
+            } elseif (isset($where['hasExistingConditions'])) {
+                $wheres[$index]['query'] = $where['query']->clone();
+                $wheres[$index]['query']->wheres = $this->replaceSoftDeleteConditions($where['query']->wheres, $replace);
+            }
+
+            // Preserve the next index so callback predicates stay distinct from existing ones.
+            if (is_null($wheres[$index])) {
+                unset($wheres[$index]);
+            }
+        }
+
+        return $wheres;
     }
 
     public function left(): self

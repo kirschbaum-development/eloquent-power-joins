@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Throwable;
 use WeakMap;
 
 class JoinsHelper
@@ -38,8 +39,6 @@ class JoinsHelper
     protected function __construct()
     {
         static::$instances ??= new WeakMap();
-        static::$modelQueryDictionary ??= new WeakMap();
-        static::$beforeQueryCallbacks ??= new WeakMap();
 
         $this->joinRelationshipCache = new WeakMap();
     }
@@ -52,12 +51,17 @@ class JoinsHelper
     }
 
     /**
-     * Cache to not join the same relationship twice. It has the joins of
-     * each relationship, and the position of their first binding.
+     * Cache to not join the same relationship twice. It has the positions of the
+     * joins of each relationship, and the position of their first binding.
      *
-     * @var WeakMap<Model, array<string, array{joins: PowerJoinClause[], offset: int}>>
+     * @var WeakMap<Model, array<string, array{joins: int[], offset: int}>>
      */
     private WeakMap $joinRelationshipCache;
+
+    /**
+     * Position of the last join of the latest relationship.
+     */
+    private int $latestJoin;
 
     /**
      * Join method map.
@@ -74,6 +78,8 @@ class JoinsHelper
      */
     public static function ensureModelIsUniqueToQuery($query): void
     {
+        static::$modelQueryDictionary ??= new WeakMap();
+
         $originalModel = $query->getModel();
 
         $querySplObjectId = spl_object_id($query);
@@ -84,7 +90,8 @@ class JoinsHelper
         ) {
             // If the model is already associated with another query, we need to clone the model.
             // This can happen if a certain query, *before having interacted with the library
-            // `joinRelationship()` method*, was cloned by previous code.
+            // `joinRelationship()` method*, was cloned by previous code. It has none of the joins
+            // of the other query, so the new model starts with an empty cache of joins.
 
             // Preserve the from clause (including any alias) before setModel overwrites it
             $originalFrom = $query->getQuery()->from;
@@ -98,13 +105,6 @@ class JoinsHelper
 
             // Link the Spl Object ID of the query to the new model...
             static::$modelQueryDictionary[$model] = $querySplObjectId;
-
-            // If there is a `JoinsHelper` with a cache associated with the old model,
-            // we will copy the cache over to the new fresh model clone added to it.
-            $originalJoinsHelper = JoinsHelper::make($originalModel);
-            $joinsHelper = JoinsHelper::make($model);
-
-            $joinsHelper->joinRelationshipCache[$model] = $originalJoinsHelper->joinRelationshipCache[$originalModel] ?? [];
         } else {
             static::$modelQueryDictionary[$originalModel] = $querySplObjectId;
         }
@@ -144,6 +144,8 @@ class JoinsHelper
 
     public static function clearCacheBeforeQuery($query): void
     {
+        static::$beforeQueryCallbacks ??= new WeakMap();
+
         $beforeQueryCallback = function () {
             /* @var Builder $this */
             JoinsHelper::make($this->getModel())->clear();
@@ -167,9 +169,9 @@ class JoinsHelper
             return is_string($baseQuery->from) && preg_match('/^.+\s+as\s+["\'\`]?(.+?)["\'\`]?$/i', $baseQuery->from, $matches) ? $matches[1] : null;
         }
 
-        // Raw SQL has an alias when it is a single table or a single subquery.
+        // Raw SQL has an alias when it is a single table or a single subquery. Quoted text can have any parentheses.
         $sql = (string) $baseQuery->from->getValue($baseQuery->getGrammar());
-        if (!preg_match('/^\s*(?:[^\s,()]+|(\((?:[^()]++|(?1))*+\)))\s+as\s+["\'\`\[]?([^\s,()"\'\`\]]+)["\'\`\]]?\s*$/i', $sql, $matches)) {
+        if (!preg_match('/^\s*(?:[^\s,()]+|(\((?:[^()"\'`]++|\'[^\']*+\'|"[^"]*+"|`[^`]*+`|(?1))*+\)))\s+as\s+["\'\`\[]?([^\s,()"\'\`\]]+)["\'\`\]]?\s*$/i', $sql, $matches)) {
             return null;
         }
 
@@ -225,7 +227,7 @@ class JoinsHelper
     public function getRelationshipCallback(Relation $relation, string $relationName, Model $relatedModel, callable|array|null $callback): callable|array|null
     {
         if (!$this->isCallbackList($callback)) {
-            return $this->moveCallbackToPivot($relation, $relatedModel, $callback);
+            return $callback;
         }
 
         $named = $callback[$relationName] ?? null;
@@ -237,48 +239,14 @@ class JoinsHelper
 
         $tables = $this->getJoinedTables($relation, $relatedModel);
         if (count($tables) === 1) {
-            return $named;
+            return $named ?? $callback[$tables[0]] ?? null;
         }
 
         if ($named && !in_array($relationName, $tables, true)) {
             $callback[$this->getSingleCallbackTable($relation, $relatedModel)] ??= $named;
         }
 
-        return $this->moveCallbackToPivot($relation, $relatedModel, Arr::only($callback, $tables));
-    }
-
-    /**
-     * A callback that uses onlyPivot() is for the pivot table, and `false` skips the join of the related table.
-     */
-    private function moveCallbackToPivot(Relation $relation, Model $relatedModel, callable|array|null $callback): callable|array|null
-    {
-        $table = $relatedModel->getTable();
-        $relatedCallback = is_callable($callback) ? $callback : $callback[$table] ?? null;
-
-        if (!$relation instanceof BelongsToMany || !$relatedCallback || !$this->runFakeCallback($relation, $table, $relatedCallback)->onlyPivot) {
-            return $callback;
-        }
-
-        $pivotCallback = is_callable($callback) ? null : $callback[$relation->getTable()] ?? null;
-
-        return [
-            $relation->getTable() => function (PowerJoinClause $join) use ($pivotCallback, $relatedCallback) {
-                if ($pivotCallback) {
-                    $pivotCallback($join);
-                }
-
-                $relatedCallback($join);
-            },
-            $table => false,
-        ];
-    }
-
-    /**
-     * Whether the callback leaves out the related table of a many to many relationship.
-     */
-    public static function joinsOnlyPivot(Model $relatedModel, callable|array|null $callback): bool
-    {
-        return is_array($callback) && ($callback[$relatedModel->getTable()] ?? null) === false;
+        return Arr::only($callback, $tables);
     }
 
     private function isCallbackList(mixed $callback): bool
@@ -329,119 +297,190 @@ class JoinsHelper
     }
 
     /**
-     * Get the alias of the joined table, or an array of aliases when the relationship joins two tables.
+     * Run the callback before the join, to know its aliases and if it uses onlyPivot().
      *
-     * @return string|array{?string, ?string}|null
+     * Returns the alias (an array of aliases when the relationship joins two tables),
+     * the callback for the join, and whether it joins only the pivot table.
+     *
+     * @return array{string|array{?string, ?string}|null, callable|array|null, bool}
      */
-    public function getAliasName(bool $useAlias, Relation $relation, string $relationName, Model $relatedModel, callable|array|null $callback): string|array|null
+    public function resolveCallback(bool $useAlias, Relation $relation, string $relationName, Model $relatedModel, callable|array|null $callback): array
     {
-        $tables = $this->getJoinedTables($relation, $relatedModel);
-
-        if (is_callable($callback)) {
-            $callback = [$this->getSingleCallbackTable($relation, $relatedModel) => $callback];
-        } elseif ($relation instanceof HasOneOrManyThrough && $callback) {
-            // With an array of callbacks, the other table keeps its name.
+        if ($relation instanceof HasOneOrManyThrough && $this->isCallbackList($callback) && $callback) {
+            // With an array of callbacks, the other table keeps its name, because the rest of the query can use it.
             $useAlias = false;
         }
 
-        $generated = $useAlias ? Arr::wrap($this->generateAliasForRelationship($relation, $relationName)) : [];
+        $callbacks = $this->getCallbacksByTable($relation, $relatedModel, $callback);
         $aliases = [];
+        $onlyPivot = false;
 
-        foreach ($tables as $index => $table) {
-            $tableCallback = $callback[$table] ?? null;
-            $aliases[] = ($tableCallback ? $this->runFakeCallback($relation, $table, $tableCallback)->getAlias() : null) ?? $generated[$index] ?? null;
+        foreach ($this->getJoinedTables($relation, $relatedModel) as $table) {
+            $fakeJoinCallback = new FakeJoinCallback($relation->getBaseQuery(), 'inner', $table);
+
+            if ($tableCallback = $callbacks[$table] ?? null) {
+                $tableCallback($fakeJoinCallback);
+            }
+
+            $aliases[] = $fakeJoinCallback->getAlias();
+            $onlyPivot = $onlyPivot || ($relation instanceof BelongsToMany && $fakeJoinCallback->onlyPivot);
         }
 
-        if (count($tables) === 1) {
-            return $aliases[0];
+        if ($onlyPivot) {
+            $aliases = [$aliases[1] ?? $aliases[0], null];
+            $callback = $this->moveCallbacksToPivot($relation, $callbacks);
         }
 
-        return array_filter($aliases) ? $aliases : null;
+        foreach ($useAlias ? Arr::wrap($this->generateAliasForRelationship($relation, $relationName)) : [] as $index => $alias) {
+            $aliases[$index] ??= $alias;
+        }
+
+        if (count($aliases) === 1) {
+            return [$aliases[0], $callback, $onlyPivot];
+        }
+
+        return [array_filter($aliases) ? $aliases : null, $callback, $onlyPivot];
     }
 
     /**
-     * Run a callback before the join to know its alias and whether it joins only the pivot table.
+     * Get the callbacks of a relationship, using the names of the joined tables as keys.
      */
-    private function runFakeCallback(Relation $relation, string $table, callable $callback): FakeJoinCallback
+    private function getCallbacksByTable(Relation $relation, Model $relatedModel, callable|array|null $callback): array
     {
-        $fakeJoinCallback = new FakeJoinCallback($relation->getBaseQuery(), 'inner', $table);
-
-        // Joins inside the callback clear the aliases of the current query.
-        $aliases = StaticCache::$powerJoinAliasesCache ?? null;
-        $callback($fakeJoinCallback);
-        StaticCache::$powerJoinAliasesCache = $aliases ?? new WeakMap();
-
-        return $fakeJoinCallback;
+        return is_callable($callback) ? [$this->getSingleCallbackTable($relation, $relatedModel) => $callback] : $callback ?? [];
     }
 
     /**
-     * Checks if the relationship was already joined.
+     * With onlyPivot() all the callbacks are for the pivot table.
      */
-    public function relationshipAlreadyJoined($model, string $relation): bool
+    private function moveCallbacksToPivot(BelongsToMany $relation, array $callbacks): array
     {
-        return isset($this->joinRelationshipCache[$model][$relation]);
+        return [$relation->getTable() => function (PowerJoinClause $join) use ($callbacks) {
+            foreach ($callbacks as $callback) {
+                $callback($join);
+            }
+        }];
     }
 
     /**
-     * Run the join and mark the relationship as already joined.
+     * Join a relationship to check its existence. The callback runs once, unless it uses onlyPivot().
+     *
+     * @return bool Whether it joined only the pivot table
      */
-    public function joinRelationshipOnce(Builder $builder, string $relation, Closure $join): void
+    public function joinForExistence(Builder $builder, Relation $relation, Model $relatedModel, callable|array|null $callback, ?string $morphable): bool
     {
         $query = $builder->getQuery();
-        $joins = count($query->joins ?? []);
-        $offset = count($query->bindings['join']);
+        $joins = $query->joins;
+        $bindings = $query->bindings['join'];
 
-        $join();
+        $relation->performJoinForEloquentPowerJoins($builder, 'leftPowerJoin', $callback, morphable: $morphable);
 
-        $this->joinRelationshipCache[$builder->getModel()] ??= [];
-        $this->joinRelationshipCache[$builder->getModel()][$relation] = ['joins' => array_slice($query->joins, $joins), 'offset' => $offset];
+        if (!collect($query->joins)->slice(count($joins ?? []))->contains('onlyPivot', true)) {
+            return false;
+        }
+
+        $query->joins = $joins;
+        $query->bindings['join'] = $bindings;
+        $callbacks = $this->getCallbacksByTable($relation, $relatedModel, $callback);
+        $relation->performJoinForEloquentPowerJoins($builder, 'leftPowerJoin', $this->moveCallbacksToPivot($relation, $callbacks), onlyPivot: true);
+
+        return true;
+    }
+
+    /**
+     * Run the join, unless the relationship was already joined. If the join fails, the query doesn't change.
+     *
+     * @return bool Whether the relationship was joined now
+     */
+    public function joinRelationshipOnce(Builder $builder, string $relation, Closure $join): bool
+    {
+        $model = $builder->getModel();
+        $query = $builder->getQuery();
+        $isNew = !isset($this->joinRelationshipCache[$model][$relation]);
+
+        if ($isNew) {
+            $joins = $query->joins;
+            $bindings = $query->bindings['join'];
+
+            try {
+                $join();
+            } catch (Throwable $exception) {
+                $query->joins = $joins;
+                $query->bindings['join'] = $bindings;
+
+                throw $exception;
+            }
+
+            $this->joinRelationshipCache[$model] ??= [];
+            $this->joinRelationshipCache[$model][$relation] = [
+                'joins' => array_keys(array_diff_key($query->joins, $joins ?? [])),
+                'offset' => count($bindings),
+            ];
+        }
+
+        $this->latestJoin = Arr::last($this->joinRelationshipCache[$model][$relation]['joins']);
+
+        return $isNew;
     }
 
     /**
      * Add the conditions of a callback to a relationship that was already joined.
      */
-    public function applyCallbackToJoinedRelationship(Builder $builder, string $cacheKey, Relation $relation, Model $relatedModel, callable|array|null $callback): void
+    public function applyCallbackToJoinedRelationship(Builder $builder, string $cacheKey, Relation $relation, Model $relatedModel, callable|array|null $callback, bool $onlyPivot): void
     {
+        $query = $builder->getQuery();
+        $joins = $query->joins;
+
+        if (!$onlyPivot && $this->getLatestJoin($builder)->onlyPivot) {
+            throw new InvalidArgumentException("The relationship [{$relation->getRelationName()}] was already joined with onlyPivot(). Use an alias to join it again with its related table.");
+        }
+
         if (!$callback) {
             return;
         }
 
-        if (is_callable($callback)) {
-            $callback = [$this->getSingleCallbackTable($relation, $relatedModel) => $callback];
-        }
-
-        $query = $builder->getQuery();
+        $callback = $this->getCallbacksByTable($relation, $relatedModel, $callback);
+        $bindings = $query->bindings['join'];
         $cache = $this->joinRelationshipCache[$builder->getModel()];
         $offset = $cache[$cacheKey]['offset'];
-        $addedBindings = 0;
 
-        foreach ($cache[$cacheKey]['joins'] as $index => $join) {
-            $bindings = count($join->getBindings());
-            $position = array_search($join, $query->joins, true);
+        foreach ($cache[$cacheKey]['joins'] as $position) {
+            $length = count($joins[$position]->getBindings());
 
-            if ($position !== false && isset($callback[$join->tableName])) {
+            if ($joinCallback = $callback[$joins[$position]->tableName] ?? null) {
                 // Cloned queries share the join.
-                $query->joins[$position] = $cache[$cacheKey]['joins'][$index] = $join = $join->clone();
-                $join->groupOrConditions()->applyCallback(
-                    $callback[$join->tableName],
+                $joins[$position] = $joins[$position]->clone();
+                $joins[$position]->groupOrConditions()->applyCallback(
+                    $joinCallback,
                     keepLeadingOr: !method_exists($relation, 'isOneOfMany') || !$relation->isOneOfMany()
                 );
 
-                array_splice($query->bindings['join'], $offset, $bindings, $join->getBindings());
-                $addedBindings += count($join->getBindings()) - $bindings;
+                array_splice($bindings, $offset, $length, $joins[$position]->getBindings());
             }
 
-            $offset += count($join->getBindings());
+            $offset += count($joins[$position]->getBindings());
         }
 
         // The bindings of the next joins have moved.
+        $addedBindings = count($bindings) - count($query->bindings['join']);
         $isNext = false;
         foreach ($cache as $key => $joined) {
             $cache[$key]['offset'] += $isNext ? $addedBindings : 0;
             $isNext = $isNext || $key === $cacheKey;
         }
 
+        // The query only changes when all the callbacks have succeeded.
+        $query->joins = $joins;
+        $query->bindings['join'] = $bindings;
         $this->joinRelationshipCache[$builder->getModel()] = $cache;
+    }
+
+    /**
+     * Get the join of the table of the latest relationship, which can be from a previous call.
+     */
+    public function getLatestJoin(Builder $builder): PowerJoinClause
+    {
+        return $builder->getQuery()->joins[$this->latestJoin];
     }
 
     public function clear(): void

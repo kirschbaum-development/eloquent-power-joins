@@ -9,14 +9,7 @@ class FakeJoinCallback extends PowerJoinClause
 {
     protected ?string $joinType = null;
 
-    public bool $onlyPivot = false;
-
-    public function onlyPivot(): self
-    {
-        $this->onlyPivot = true;
-
-        return $this;
-    }
+    public ?bool $onlyPivot = false;
 
     public function getAlias(): ?string
     {
@@ -26,6 +19,14 @@ class FakeJoinCallback extends PowerJoinClause
     public function getJoinType(): ?string
     {
         return $this->joinType;
+    }
+
+    /**
+     * Only the alias is used, not the conditions.
+     */
+    protected function useTableAliasInConditions(): self
+    {
+        return $this;
     }
 
     public function __call($name, $arguments)

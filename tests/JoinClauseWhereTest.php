@@ -2,9 +2,16 @@
 
 namespace Kirschbaum\PowerJoins\Tests;
 
+use Closure;
+use Illuminate\Support\Facades\DB;
 use Kirschbaum\PowerJoins\PowerJoinClause;
+use Kirschbaum\PowerJoins\Tests\Models\Category;
 use Kirschbaum\PowerJoins\Tests\Models\Comment;
+use Kirschbaum\PowerJoins\Tests\Models\Group;
+use Kirschbaum\PowerJoins\Tests\Models\Image;
 use Kirschbaum\PowerJoins\Tests\Models\Post;
+use Kirschbaum\PowerJoins\Tests\Models\User;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 class JoinClauseWhereTest extends TestCase
 {
@@ -118,5 +125,97 @@ class JoinClauseWhereTest extends TestCase
 
         $this->assertQueryContains('and "posts"."published" = ?', $query->toSql());
         $this->assertCount(0, $query->get());
+    }
+
+    public static function orConditions(): array
+    {
+        $related = fn ($join) => $join->where('posts.published', true)->orWhere('posts.reviewed', true);
+
+        return [
+            'hasMany' => [User::class, 'posts', $related],
+            'belongsToMany' => [Group::class, 'posts', $related],
+            'pivot table' => [Group::class, 'posts', ['post_groups' => fn ($join) => $join->where('post_groups.post_id', '>', 0)->orWhereNull('post_groups.assigned_at')]],
+            'belongsTo' => [Comment::class, 'post', $related],
+            'morphTo' => [Image::class, 'imageable', $related, Post::class],
+            'intermediate table' => [User::class, 'commentsThroughPosts', $related],
+            'far table' => [User::class, 'commentsThroughPosts', ['comments' => fn ($join) => $join->where('comments.approved', true)->orWhere('comments.votes', 0)]],
+        ];
+    }
+
+    /** @test */
+    #[DataProvider('orConditions')]
+    public function test_or_conditions_do_not_bypass_the_relationship(string $model, string $relationship, callable|array $callback, ?string $morphable = null)
+    {
+        [$post, $deleted] = factory(Post::class, 2)->states('published', 'reviewed')->create();
+        foreach ([$post, $deleted] as $related) {
+            factory(Comment::class)->create(['post_id' => $related->id, 'user_id' => $related->user_id]);
+            factory(Image::class)->create(['imageable_type' => Post::class, 'imageable_id' => $related->id]);
+            factory(Group::class)->create()->posts()->attach($related);
+        }
+        $deleted->delete();
+
+        $this->assertCount(1, $model::joinRelationship($relationship, $callback, morphable: $morphable)->get());
+        $this->assertCount(1, $model::powerJoinHas($relationship, callback: $callback, morphable: $morphable)->get());
+    }
+
+    /** @test */
+    public function test_a_callback_starting_with_an_or_extends_the_join_condition()
+    {
+        $user = factory(User::class)->create();
+        $post = factory(Post::class)->create(['user_id' => $user->id]);
+        $other = factory(Post::class)->create(['category_id' => $user->id + 100]);
+        $ids = fn ($callback) => User::whereKey($user->id)->joinRelationship('posts', $callback)->orderBy('posts.id')->pluck('posts.id')->all();
+
+        $this->assertEquals([$post->id, $other->id], $ids(fn ($join) => $join->orWhere('posts.category_id', $user->id + 100)));
+        $this->assertEquals([$post->id], $ids(
+            fn ($join) => $join->orWhere('posts.category_id', $user->id + 100)->where('posts.slug', 'missing')->orWhere('posts.id', 0)
+        ));
+    }
+
+    public static function conditionsWithTheTableName(): array
+    {
+        return [
+            'whereIn' => [fn ($join, $post) => $join->whereIn('posts.id', [$post->id])],
+            'whereNotIn' => [fn ($join, $post) => $join->whereNotIn('posts.id', [$post->id + 1])],
+            'whereBetween' => [fn ($join, $post) => $join->whereBetween('posts.id', [$post->id, $post->id])],
+            'whereDate' => [fn ($join) => $join->whereDate('posts.created_at', '2026-01-01')],
+            'whereColumn' => [fn ($join) => $join->whereColumn('posts.created_at', 'posts.updated_at')],
+            'whereColumn with raw SQL' => [fn ($join) => $join->whereColumn(DB::raw('p.created_at'), 'posts.updated_at')],
+            'on' => [fn ($join) => $join->on('posts.created_at', '=', 'posts.updated_at')],
+            'nested' => [fn ($join, $post) => $join->where(fn ($join) => $join->whereIn('posts.id', [$post->id])->on('posts.user_id', '=', 'users.id'))],
+            'whereExists' => [fn ($join) => $join->whereExists(fn ($query) => $query->from('comments')->whereColumn('comments.post_id', 'posts.id'))],
+            'before the alias' => [fn ($join, $post) => $join->whereIn('posts.id', [$post->id])->on('posts.created_at', '=', 'posts.updated_at')->as('p')],
+        ];
+    }
+
+    /** @test */
+    #[DataProvider('conditionsWithTheTableName')]
+    public function test_conditions_with_the_table_name_use_the_alias(Closure $condition)
+    {
+        $post = factory(Post::class)->create(['created_at' => '2026-01-01', 'updated_at' => '2026-01-01']);
+        factory(Comment::class)->create(['post_id' => $post->id]);
+        factory(Post::class)->create(['user_id' => $post->user_id, 'created_at' => '2026-02-01', 'updated_at' => '2026-03-01']);
+
+        $query = User::joinRelationship('posts', fn ($join) => $condition($join->as('p'), $post));
+
+        $this->assertEquals([$post->id], $query->pluck('p.id')->all());
+        $this->assertCount(1, User::powerJoinWhereHas('posts', fn ($join) => $condition($join, $post)->as('p'))->get());
+    }
+
+    /** @test */
+    public function test_conditions_of_a_table_joined_to_itself()
+    {
+        $parent = factory(Category::class)->create(['title' => 'b']);
+        $first = factory(Category::class)->create(['parent_id' => $parent->id, 'title' => 'a']);
+        $last = factory(Category::class)->create(['parent_id' => $parent->id, 'title' => 'c']);
+        $ids = fn ($callback) => Category::joinRelationship('children', fn ($join) => $callback($join->as('c')))->pluck('c.id')->all();
+
+        // Values are compared with the joined table, columns can be compared with the parent table.
+        $this->assertEquals([$last->id], $ids(fn ($join) => $join->whereIn('categories.id', [$last->id])));
+        $this->assertEquals([$last->id], $ids(fn ($join) => $join->whereColumn('c.title', '>', 'categories.title')));
+        $this->assertEquals([], $ids(fn ($join) => $join->whereColumn('categories.parent_id', 'categories.parent_id')));
+
+        $query = Category::joinRelationship('parent', fn ($join) => $join->as('p')->orOn('categories.title', '=', 'categories.id'));
+        $this->assertQueryContains('or categories.title = p.id', $query->toSql());
     }
 }

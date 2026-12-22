@@ -38,6 +38,16 @@ class PowerJoinClause extends JoinClause
     public ?string $joinedTableAlias = null;
 
     /**
+     * Whether the query already uses the table name, so it can mean another table than the joined one.
+     */
+    protected bool $tableIsAmbiguous;
+
+    /**
+     * The conditions from before the running callback, if there is one.
+     */
+    protected ?array $conditionsBeforeCallback = null;
+
+    /**
      * Create a new join clause instance.
      */
     public function __construct(Builder $parentQuery, $type, string $table, ?Model $model = null)
@@ -46,6 +56,63 @@ class PowerJoinClause extends JoinClause
 
         $this->model = $model;
         $this->tableName = $table;
+        $this->tableIsAmbiguous = $parentQuery->from === $table
+            || collect($parentQuery->joins)->contains(fn ($join) => $join->table === $table);
+    }
+
+    /**
+     * Run the callback of the join. Its conditions use the alias, and an OR can't bypass the existing conditions.
+     */
+    public function applyCallback(callable $callback, bool $keepLeadingOr = true): self
+    {
+        $original = $this->conditionsBeforeCallback = $this->wheres;
+
+        try {
+            $callback($this);
+        } finally {
+            $this->conditionsBeforeCallback = null;
+        }
+
+        $added = array_diff_key($this->wheres, $original);
+
+        if ($this->alias) {
+            $added = array_map($this->useAliasInCallbackCondition(...), $added);
+            $this->wheres = array_replace($this->wheres, $added);
+        }
+
+        $isOr = fn (array $where) => Str::startsWith($where['boolean'], 'or');
+
+        // Like in whereHas(), a callback that starts with an OR is an alternative to the existing conditions.
+        if (collect($added)->skip($keepLeadingOr ? 1 : 0)->contains($isOr)) {
+            $this->wheres = array_intersect_key($this->wheres, $original);
+            $this->where(
+                // The bindings are already in the join, in the same order.
+                fn ($group) => $group->mergeWheres($added, []),
+                boolean: $keepLeadingOr && $isOr(reset($added)) ? 'or' : 'and'
+            );
+        }
+
+        return $this;
+    }
+
+    protected function useAliasInCallbackCondition(array $where): array
+    {
+        if ($where['type'] === 'Nested') {
+            $where['query'] = $where['query']->clone();
+            $where['query']->wheres = array_map($this->useAliasInCallbackCondition(...), $where['query']->wheres);
+
+            return $where;
+        }
+
+        $usesAlias = $where['type'] === 'Column'
+            && collect([$where['first'], $where['second']])->contains(fn ($column) => is_string($column) && Str::startsWith($column, "{$this->alias}."));
+
+        // Comparisons and subqueries can refer to the other table with the same name.
+        if ($usesAlias || ($this->tableIsAmbiguous && ($where['type'] === 'Column' || isset($where['query'])))) {
+            return $where;
+        }
+
+        return $this->qualifyCondition($where, unqualified: false);
     }
 
     /**
@@ -112,7 +179,12 @@ class PowerJoinClause extends JoinClause
             return $this;
         }
 
-        foreach ($this->wheres as $index => $where) {
+        // The conditions of a callback are handled when it ends, unless the table name can mean another table.
+        $wheres = is_null($this->conditionsBeforeCallback) || $this->tableIsAmbiguous
+            ? $this->wheres
+            : array_intersect_key($this->wheres, $this->conditionsBeforeCallback);
+
+        foreach ($wheres as $index => $where) {
             if ($where['type'] === 'Column') {
                 $this->wheres[$index] = $this->useAliasInWhereColumnType($where);
             } elseif (isset($where['column'])) {
@@ -200,6 +272,8 @@ class PowerJoinClause extends JoinClause
     {
         $query = new static($this->newParentQuery(), $this->type, $this->tableName, $this->model); // <-- The model param is needed
         $query->alias = $this->alias;
+        $query->tableIsAmbiguous = $this->tableIsAmbiguous;
+        $query->conditionsBeforeCallback = is_null($this->conditionsBeforeCallback) ? null : [];
 
         return $query;
     }

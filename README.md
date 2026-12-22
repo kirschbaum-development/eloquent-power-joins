@@ -51,6 +51,8 @@ User::joinRelationship('posts.comments', [
 ]);
 ```
 
+Conditions added with `orWhere()` stay inside parentheses, so they never bypass the relationship. If the callback starts with `orWhere()` or `orOn()`, its conditions are an alternative to the relationship, as in `whereHas()`. When the join has an alias, you can keep using the table name in the callback, except in raw SQL.
+
 You can also keep joining after a `morphTo` relationship, using the `morphable` model:
 
 ```php

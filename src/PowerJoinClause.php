@@ -95,6 +95,20 @@ class PowerJoinClause extends JoinClause
         return $this;
     }
 
+    /**
+     * Put the existing conditions inside parentheses, so the next ones apply to all the alternatives.
+     */
+    public function groupOrConditions(): self
+    {
+        if (collect($this->wheres)->skip(1)->contains(fn (array $where) => Str::startsWith($where['boolean'], 'or'))) {
+            $wheres = $this->wheres;
+            $this->wheres = [];
+            $this->where(fn ($group) => $group->mergeWheres($wheres, []));
+        }
+
+        return $this;
+    }
+
     protected function useAliasInCallbackCondition(array $where): array
     {
         if ($where['type'] === 'Nested') {

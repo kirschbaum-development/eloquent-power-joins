@@ -51,7 +51,10 @@ class JoinsHelper
     }
 
     /**
-     * Cache to not join the same relationship twice.
+     * Cache to not join the same relationship twice. It has the joins of
+     * each relationship, and the position of their first binding.
+     *
+     * @var WeakMap<Model, array<string, array{joins: PowerJoinClause[], offset: int}>>
      */
     private WeakMap $joinRelationshipCache;
 
@@ -100,9 +103,7 @@ class JoinsHelper
             $originalJoinsHelper = JoinsHelper::make($originalModel);
             $joinsHelper = JoinsHelper::make($model);
 
-            foreach ($originalJoinsHelper->joinRelationshipCache[$originalModel] ?? [] as $relation => $value) {
-                $joinsHelper->markRelationshipAsAlreadyJoined($model, $relation);
-            }
+            $joinsHelper->joinRelationshipCache[$model] = $originalJoinsHelper->joinRelationshipCache[$originalModel] ?? [];
         } else {
             static::$modelQueryDictionary[$originalModel] = $querySplObjectId;
         }
@@ -136,9 +137,7 @@ class JoinsHelper
 
             $joinsHelper = JoinsHelper::make($model);
 
-            foreach ($originalJoinsHelper->joinRelationshipCache[$originalModel] ?? [] as $relation => $value) {
-                $joinsHelper->markRelationshipAsAlreadyJoined($model, $relation);
-            }
+            $joinsHelper->joinRelationshipCache[$model] = $originalJoinsHelper->joinRelationshipCache[$originalModel] ?? [];
         });
     }
 
@@ -334,13 +333,65 @@ class JoinsHelper
     }
 
     /**
-     * Marks the relationship as already joined.
+     * Run the join and mark the relationship as already joined.
      */
-    public function markRelationshipAsAlreadyJoined($model, string $relation): void
+    public function joinRelationshipOnce(Builder $builder, string $relation, Closure $join): void
     {
-        $this->joinRelationshipCache[$model] ??= [];
+        $query = $builder->getQuery();
+        $joins = count($query->joins ?? []);
+        $offset = count($query->bindings['join']);
 
-        $this->joinRelationshipCache[$model][$relation] = true;
+        $join();
+
+        $this->joinRelationshipCache[$builder->getModel()] ??= [];
+        $this->joinRelationshipCache[$builder->getModel()][$relation] = ['joins' => array_slice($query->joins, $joins), 'offset' => $offset];
+    }
+
+    /**
+     * Add the conditions of a callback to a relationship that was already joined.
+     */
+    public function applyCallbackToJoinedRelationship(Builder $builder, string $cacheKey, Relation $relation, Model $relatedModel, callable|array|null $callback): void
+    {
+        if (!$callback) {
+            return;
+        }
+
+        if (is_callable($callback)) {
+            $callback = [$this->getSingleCallbackTable($relation, $relatedModel) => $callback];
+        }
+
+        $query = $builder->getQuery();
+        $cache = $this->joinRelationshipCache[$builder->getModel()];
+        $offset = $cache[$cacheKey]['offset'];
+        $addedBindings = 0;
+
+        foreach ($cache[$cacheKey]['joins'] as $index => $join) {
+            $bindings = count($join->getBindings());
+            $position = array_search($join, $query->joins, true);
+
+            if ($position !== false && isset($callback[$join->tableName])) {
+                // Cloned queries share the join.
+                $query->joins[$position] = $cache[$cacheKey]['joins'][$index] = $join = $join->clone();
+                $join->groupOrConditions()->applyCallback(
+                    $callback[$join->tableName],
+                    keepLeadingOr: !method_exists($relation, 'isOneOfMany') || !$relation->isOneOfMany()
+                );
+
+                array_splice($query->bindings['join'], $offset, $bindings, $join->getBindings());
+                $addedBindings += count($join->getBindings()) - $bindings;
+            }
+
+            $offset += count($join->getBindings());
+        }
+
+        // The bindings of the next joins have moved.
+        $isNext = false;
+        foreach ($cache as $key => $joined) {
+            $cache[$key]['offset'] += $isNext ? $addedBindings : 0;
+            $isNext = $isNext || $key === $cacheKey;
+        }
+
+        $this->joinRelationshipCache[$builder->getModel()] = $cache;
     }
 
     public function clear(): void

@@ -146,6 +146,8 @@ class JoinRelationship
                 : "{$relatedKey}.{$relationName}";
 
             if ($joinHelper->relationshipAlreadyJoined($this->getModel(), $relationJoinCache)) {
+                $joinHelper->applyCallbackToJoinedRelationship($this, $relationJoinCache, $relation, $relatedModel, $relationCallback);
+
                 return $this;
             }
 
@@ -153,16 +155,14 @@ class JoinRelationship
                 StaticCache::setTableAliasForModel($relatedModel, $alias);
             }
 
-            $joinHelper->markRelationshipAsAlreadyJoined($this->getModel(), $relationJoinCache);
-
-            $relation->performJoinForEloquentPowerJoins(
+            $joinHelper->joinRelationshipOnce($this, $relationJoinCache, fn () => $relation->performJoinForEloquentPowerJoins(
                 builder: $this,
                 joinType: $joinType,
                 callback: $relationCallback,
                 alias: $alias,
                 disableExtraConditions: $disableExtraConditions,
                 morphable: $morphable,
-            );
+            ));
 
             // Clear only the related model's alias from cache after join is performed
             if ($useAlias) {
@@ -306,19 +306,19 @@ class JoinRelationship
                 }
 
                 if ($joinHelper->relationshipAlreadyJoined($this->getModel(), $relationJoinCache)) {
+                    $joinHelper->applyCallbackToJoinedRelationship($this, $relationJoinCache, $relation, $relatedModel, $relationCallback);
+
                     continue;
                 }
 
-                $relation->performJoinForEloquentPowerJoins(
+                $joinHelper->joinRelationshipOnce($this, $relationJoinCache, fn () => $relation->performJoinForEloquentPowerJoins(
                     $this,
                     $joinType,
                     $relationCallback,
                     $alias,
                     $disableExtraConditions,
                     $morphable
-                );
-
-                $joinHelper->markRelationshipAsAlreadyJoined($this->getModel(), $relationJoinCache);
+                ));
             }
 
             StaticCache::clear();

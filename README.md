@@ -55,6 +55,8 @@ The array can also have aliases, such as `['comments' => 'c']`. Keys that don't 
 
 Conditions added with `orWhere()` stay inside parentheses, so they never bypass the relationship. If the callback starts with `orWhere()` or `orOn()`, its conditions are an alternative to the relationship, as in `whereHas()`. When the join has an alias, you can keep using the table name in the callback, except in raw SQL.
 
+Joining the same relationship again doesn't add another join. If the second call has a callback, its conditions are added to the existing join. Use an alias to join the relationship twice.
+
 You can also keep joining after a `morphTo` relationship, using the `morphable` model:
 
 ```php

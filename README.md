@@ -53,7 +53,15 @@ User::joinRelationship('posts.comments', [
 
 The array can also have aliases, such as `['comments' => 'c']`. Keys that don't match are ignored, so you can use one array in many joins.
 
-Conditions added with `orWhere()` stay inside parentheses, so they never bypass the relationship. If the callback starts with `orWhere()` or `orOn()`, its conditions are an alternative to the relationship, as in `whereHas()`. When the join has an alias, you can keep using the table name in the callback, except in raw SQL.
+An `orWhere()` after the first condition of a callback stays inside parentheses, so it never bypasses the relationship or the scopes of `withGlobalScopes()`. If the callback starts with `orWhere()` or `orOn()`, its conditions are an alternative to the relationship, as in `whereHas()`.
+
+When the join has an alias, you can keep using the table name in the callback, except in raw SQL. If the table is joined to itself, the table name in a column comparison or a subquery means the parent table.
+
+Joins use the alias of the main table, also when it comes from `fromSub()` or from a raw table or subquery with `as`:
+
+```php
+Comment::fromSub(Comment::where('approved', true), 'c')->joinRelationship('post');
+```
 
 Joining the same relationship again doesn't add another join. If the second call has a callback, its conditions are added to the existing join. Use an alias to join the relationship twice.
 

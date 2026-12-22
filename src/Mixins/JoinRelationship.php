@@ -103,11 +103,12 @@ class JoinRelationship
         ) {
             $joinType = JoinsHelper::$joinMethodsMap[$joinType] ?? $joinType;
             $useAlias = is_string($callback) ? false : $useAlias;
-            $joinHelper = JoinsHelper::make($this->getModel());
-            $callback = $joinHelper->formatJoinCallback($callback);
 
             JoinsHelper::ensureModelIsUniqueToQuery($this);
             JoinsHelper::clearCacheBeforeQuery($this);
+
+            $joinHelper = JoinsHelper::make($this->getModel());
+            $callback = $joinHelper->formatJoinCallback($callback);
 
             if (is_null($this->getSelect())) {
                 $defaultSelect = sprintf('%s.*', JoinsHelper::getMainTableOrAlias($this));
@@ -145,29 +146,25 @@ class JoinRelationship
                 ? "{$aliasString}.{$relatedKey}.{$relationName}"
                 : "{$relatedKey}.{$relationName}";
 
-            if ($joinHelper->relationshipAlreadyJoined($this->getModel(), $relationJoinCache)) {
-                return $this;
-            }
+            $joinHelper->joinRelationshipOnce($this, $relationJoinCache, function () use ($relation, $joinType, $relationCallback, $alias, $useAlias, $relatedModel, $disableExtraConditions, $morphable) {
+                if ($useAlias) {
+                    StaticCache::setTableAliasForModel($relatedModel, $alias);
+                }
 
-            if ($useAlias) {
-                StaticCache::setTableAliasForModel($relatedModel, $alias);
-            }
+                $relation->performJoinForEloquentPowerJoins(
+                    builder: $this,
+                    joinType: $joinType,
+                    callback: $relationCallback,
+                    alias: $alias,
+                    disableExtraConditions: $disableExtraConditions,
+                    morphable: $morphable,
+                );
 
-            $joinHelper->markRelationshipAsAlreadyJoined($this->getModel(), $relationJoinCache);
-
-            $relation->performJoinForEloquentPowerJoins(
-                builder: $this,
-                joinType: $joinType,
-                callback: $relationCallback,
-                alias: $alias,
-                disableExtraConditions: $disableExtraConditions,
-                morphable: $morphable,
-            );
-
-            // Clear only the related model's alias from cache after join is performed
-            if ($useAlias) {
-                unset(StaticCache::$powerJoinAliasesCache[$relatedModel]);
-            }
+                // Clear only the related model's alias from cache after join is performed
+                if ($useAlias) {
+                    unset(StaticCache::$powerJoinAliasesCache[$relatedModel]);
+                }
+            });
 
             return $this;
         };
@@ -305,20 +302,14 @@ class JoinRelationship
                     StaticCache::setTableAliasForModel($latestModel, $relatedAlias);
                 }
 
-                if ($joinHelper->relationshipAlreadyJoined($this->getModel(), $relationJoinCache)) {
-                    continue;
-                }
-
-                $relation->performJoinForEloquentPowerJoins(
+                $joinHelper->joinRelationshipOnce($this, $relationJoinCache, fn () => $relation->performJoinForEloquentPowerJoins(
                     $this,
                     $joinType,
                     $relationCallback,
                     $alias,
                     $disableExtraConditions,
                     $morphable
-                );
-
-                $joinHelper->markRelationshipAsAlreadyJoined($this->getModel(), $relationJoinCache);
+                ));
             }
 
             StaticCache::clear();
@@ -336,41 +327,18 @@ class JoinRelationship
             if (is_array($sort)) {
                 $relationships = explode('.', $sort[0]);
                 $column = $sort[1];
-                $latestRelationshipName = $relationships[count($relationships) - 1];
             } else {
                 $relationships = explode('.', $sort);
                 $column = array_pop($relationships);
-                $latestRelationshipName = $relationships[count($relationships) - 1];
             }
 
             $this->joinRelationship(relationName: implode('.', $relationships), callback: $aliases, joinType: $joinType);
 
-            $relation = null;
-            foreach ($relationships as $relationshipName) {
-                $relation = ($relation?->getModel() ?? $this->getModel())->$relationshipName();
-            }
-
-            $table = $relation->getModel()->getTable();
-            $joinHelper = JoinsHelper::make($this->getModel());
-            $callback = $joinHelper->formatJoinCallback($aliases);
-
-            if (count($relationships) > 1) {
-                $callback = $joinHelper->getNestedCallback($callback, implode('.', $relationships));
-            }
-
-            $callback = $joinHelper->getRelationshipCallback($relation, $latestRelationshipName, $relation->getModel(), $callback);
-            $alias = $joinHelper->getAliasName(false, $relation, $latestRelationshipName, $relation->getModel(), $callback);
-            $alias = is_array($alias) ? end($alias) : $alias;
-
-            if (!$alias) {
-                // An alias of a previous relationship also generates one for this relationship.
-                $joins = collect($this->getQuery()->joins)->whereInstanceOf(PowerJoinClause::class)->where('tableName', $table);
-                $alias = $joins->contains(fn (PowerJoinClause $join) => !$join->alias) ? null : $joins->last()?->alias;
-            }
-
-            $table = $alias ?? $table;
+            $join = JoinsHelper::make($this->getModel())->getLatestJoin($this);
+            $table = $join->alias ?? $join->tableName;
 
             if ($aggregation) {
+                $grammar = $this->getQuery()->getGrammar();
                 $mainTable = JoinsHelper::getMainTableOrAlias($this);
 
                 if (is_null($this->getSelect())) {
@@ -384,17 +352,19 @@ class JoinRelationship
                     $aggregation
                 );
 
+                // Without quotes PostgreSQL returns the name in lowercase, so only the names that need quotes have them.
+                $aliasName = preg_match('/^[a-z_]\w*$/i', $aliasName) ? $aliasName : $grammar->wrap($aliasName);
+
                 $this->selectRaw(
                     sprintf(
-                        '%s(%s.%s) as %s',
+                        '%s(%s) as %s',
                         $aggregation,
-                        $table,
-                        $column,
+                        $grammar->wrap("{$table}.{$column}"),
                         $aliasName
                     )
                 )
                     ->groupBy(sprintf('%s.%s', $mainTable, $this->getModel()->getKeyName()))
-                    ->orderBy(DB::raw(sprintf('%s', $aliasName)), $direction);
+                    ->orderBy(DB::raw($aliasName), $direction);
             } else {
                 if ($column instanceof Expression) {
                     $this->orderBy($column, $direction);

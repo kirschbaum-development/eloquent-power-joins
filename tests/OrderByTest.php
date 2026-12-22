@@ -268,6 +268,32 @@ class OrderByTest extends TestCase
     }
 
     /** @test */
+    public function test_order_by_an_aggregation_with_an_alias_that_needs_quotes()
+    {
+        [$one, $two] = factory(Category::class, 2)->create();
+        factory(Post::class)->create(['category_id' => $one->id]);
+        factory(Post::class, 2)->create(['category_id' => $two->id]);
+
+        $query = Category::orderByPowerJoins('posts.id', 'desc', 'COUNT', aliases: '1-posts');
+
+        $this->assertEquals([$two->id, $one->id], $query->get()->modelKeys());
+    }
+
+    /** @test */
+    public function test_order_by_uses_the_requested_relationship_when_the_table_is_joined_twice()
+    {
+        [$first, $second] = factory(Post::class, 2)->create();
+        factory(Comment::class)->create(['post_id' => $first->id, 'user_id' => $second->user_id, 'votes' => 1]);
+        factory(Comment::class)->create(['post_id' => $second->id, 'user_id' => $first->user_id, 'votes' => 2]);
+
+        $query = User::joinRelationship('comments')->orderByPowerJoins('posts.comments.votes', aliases: ['posts' => 'p']);
+        $this->assertEquals([$first->user_id, $second->user_id], $query->get()->modelKeys());
+
+        $query = User::joinRelationship('comments')->joinRelationship('posts.comments', ['comments' => 'c'])->orderByPowerJoins('comments.votes');
+        $this->assertEquals([$second->user_id, $first->user_id], $query->clone()->get()->modelKeys());
+    }
+
+    /** @test */
     public function test_order_by_with_callbacks()
     {
         $second = factory(Comment::class)->create(['votes' => 2])->post;

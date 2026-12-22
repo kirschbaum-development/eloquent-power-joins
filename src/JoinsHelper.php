@@ -37,8 +37,6 @@ class JoinsHelper
     protected function __construct()
     {
         static::$instances ??= new WeakMap();
-        static::$modelQueryDictionary ??= new WeakMap();
-        static::$beforeQueryCallbacks ??= new WeakMap();
 
         $this->joinRelationshipCache = new WeakMap();
     }
@@ -51,9 +49,16 @@ class JoinsHelper
     }
 
     /**
-     * Cache to not join the same relationship twice.
+     * Cache to not join the same relationship twice. It has the position of the last join of each relationship.
+     *
+     * @var WeakMap<Model, array<string, int>>
      */
     private WeakMap $joinRelationshipCache;
+
+    /**
+     * Position of the last join of the latest relationship.
+     */
+    private int $latestJoin;
 
     /**
      * Join method map.
@@ -70,6 +75,8 @@ class JoinsHelper
      */
     public static function ensureModelIsUniqueToQuery($query): void
     {
+        static::$modelQueryDictionary ??= new WeakMap();
+
         $originalModel = $query->getModel();
 
         $querySplObjectId = spl_object_id($query);
@@ -80,7 +87,8 @@ class JoinsHelper
         ) {
             // If the model is already associated with another query, we need to clone the model.
             // This can happen if a certain query, *before having interacted with the library
-            // `joinRelationship()` method*, was cloned by previous code.
+            // `joinRelationship()` method*, was cloned by previous code. It has none of the joins
+            // of the other query, so the new model starts with an empty cache of joins.
 
             // Preserve the from clause (including any alias) before setModel overwrites it
             $originalFrom = $query->getQuery()->from;
@@ -94,15 +102,6 @@ class JoinsHelper
 
             // Link the Spl Object ID of the query to the new model...
             static::$modelQueryDictionary[$model] = $querySplObjectId;
-
-            // If there is a `JoinsHelper` with a cache associated with the old model,
-            // we will copy the cache over to the new fresh model clone added to it.
-            $originalJoinsHelper = JoinsHelper::make($originalModel);
-            $joinsHelper = JoinsHelper::make($model);
-
-            foreach ($originalJoinsHelper->joinRelationshipCache[$originalModel] ?? [] as $relation => $value) {
-                $joinsHelper->markRelationshipAsAlreadyJoined($model, $relation);
-            }
         } else {
             static::$modelQueryDictionary[$originalModel] = $querySplObjectId;
         }
@@ -136,14 +135,14 @@ class JoinsHelper
 
             $joinsHelper = JoinsHelper::make($model);
 
-            foreach ($originalJoinsHelper->joinRelationshipCache[$originalModel] ?? [] as $relation => $value) {
-                $joinsHelper->markRelationshipAsAlreadyJoined($model, $relation);
-            }
+            $joinsHelper->joinRelationshipCache[$model] = $originalJoinsHelper->joinRelationshipCache[$originalModel] ?? [];
         });
     }
 
     public static function clearCacheBeforeQuery($query): void
     {
+        static::$beforeQueryCallbacks ??= new WeakMap();
+
         $beforeQueryCallback = function () {
             /* @var Builder $this */
             JoinsHelper::make($this->getModel())->clear();
@@ -227,7 +226,7 @@ class JoinsHelper
 
         $tables = $this->getJoinedTables($relation, $relatedModel);
         if (count($tables) === 1) {
-            return $named;
+            return $named ?? $callback[$tables[0]] ?? null;
         }
 
         if ($named && !in_array($relationName, $tables, true)) {
@@ -296,7 +295,7 @@ class JoinsHelper
         if (is_callable($callback)) {
             $callback = [$this->getSingleCallbackTable($relation, $relatedModel) => $callback];
         } elseif ($relation instanceof HasOneOrManyThrough && $callback) {
-            // With an array of callbacks, the other table keeps its name.
+            // With an array of callbacks, the other table keeps its name, because the rest of the query can use it.
             $useAlias = false;
         }
 
@@ -326,21 +325,28 @@ class JoinsHelper
     }
 
     /**
-     * Checks if the relationship was already joined.
+     * Run the join, unless the relationship was already joined.
      */
-    public function relationshipAlreadyJoined($model, string $relation): bool
+    public function joinRelationshipOnce(Builder $builder, string $relation, Closure $join): void
     {
-        return isset($this->joinRelationshipCache[$model][$relation]);
+        $model = $builder->getModel();
+
+        if (!isset($this->joinRelationshipCache[$model][$relation])) {
+            $join();
+
+            $this->joinRelationshipCache[$model] ??= [];
+            $this->joinRelationshipCache[$model][$relation] = array_key_last($builder->getQuery()->joins);
+        }
+
+        $this->latestJoin = $this->joinRelationshipCache[$model][$relation];
     }
 
     /**
-     * Marks the relationship as already joined.
+     * Get the join of the table of the latest relationship, which can be from a previous call.
      */
-    public function markRelationshipAsAlreadyJoined($model, string $relation): void
+    public function getLatestJoin(Builder $builder): PowerJoinClause
     {
-        $this->joinRelationshipCache[$model] ??= [];
-
-        $this->joinRelationshipCache[$model][$relation] = true;
+        return $builder->getQuery()->joins[$this->latestJoin];
     }
 
     public function clear(): void

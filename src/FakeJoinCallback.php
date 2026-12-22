@@ -19,6 +19,14 @@ class FakeJoinCallback extends PowerJoinClause
         return $this->joinType;
     }
 
+    /**
+     * Only the alias is used, not the conditions.
+     */
+    protected function useTableAliasInConditions(): self
+    {
+        return $this;
+    }
+
     public function __call($name, $arguments)
     {
         if ($name === 'as') {

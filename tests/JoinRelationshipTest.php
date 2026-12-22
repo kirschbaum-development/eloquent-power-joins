@@ -1297,9 +1297,10 @@ class JoinRelationshipTest extends TestCase
             'relationship name different from the table' => [User::class, 'postsWithTrashed', ['postsWithTrashed' => $published]],
             'many to many relationship name' => [Group::class, 'recentPosts', ['recentPosts' => $published]],
             'many to many relationship name and pivot table' => [Group::class, 'recentPosts', [
-                'recentPosts' => $published,
-                'post_groups' => fn ($join) => $join->whereNotNull('post_groups.assigned_at'),
+                'recentPosts' => fn ($join) => $join->where('posts.id', '>', 0),
+                'post_groups' => fn ($join) => $join->where('post_groups.assigned_at', '>', now()->subHour()),
             ]],
+            'table name different from the relationship' => [User::class, 'postsWithTrashed', ['posts' => $published]],
             'grouped by relationship' => [Group::class, 'posts', ['posts' => ['posts' => $published]]],
             'full nested path' => [User::class, 'posts.comments', ['posts.comments' => fn ($join) => $join->where('comments.approved', true)]],
             'shared with other joins' => [User::class, 'posts', ['posts' => $published, 'comments' => fn ($join) => $join->where('comments.id', 0)]],
@@ -1313,7 +1314,7 @@ class JoinRelationshipTest extends TestCase
         foreach ([true, false] as $matches) {
             $post = factory(Post::class)->create(['published' => $matches]);
             factory(Comment::class)->create(['post_id' => $post->id, 'approved' => $matches]);
-            factory(Group::class)->create()->posts()->attach($post, ['assigned_at' => now()]);
+            factory(Group::class)->create()->posts()->attach($post, ['assigned_at' => $matches ? now() : now()->subDay()]);
         }
 
         $this->assertCount(1, $model::joinRelationship($relationship, $callback)->get());

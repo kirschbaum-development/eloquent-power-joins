@@ -166,6 +166,7 @@ class FromRawWithJoinRelationshipTest extends TestCase
     {
         return [
             'fromSub' => [fn () => Comment::fromSub(Comment::where('body', 'not like', '%)%'), 'c')],
+            'fromSub with a quoted parenthesis' => [fn () => Comment::fromSub(Comment::whereRaw("body <> 'it''s :)'"), 'c')],
             'raw table' => [fn () => Comment::fromRaw('comments as c')],
             'raw subquery' => [fn () => Comment::fromRaw("(\nselect * from comments where (votes = 0)\n) AS c")],
         ];

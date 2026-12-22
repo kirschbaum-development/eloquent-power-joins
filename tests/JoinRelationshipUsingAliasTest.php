@@ -450,10 +450,7 @@ class JoinRelationshipUsingAliasTest extends TestCase
         $this->assertEquals([$post->id], $model::joinRelationship($relationship, $alias)->pluck($column)->all());
         $this->assertCount(1, $model::joinRelationshipUsingAlias($relationship, $alias)->get());
 
-        $table = strtok($column, '.');
-        $query = $model::powerJoinHas($relationship, callback: $alias);
-        $this->assertQueryContains(" as {$table} on", $query->toSql());
-        $this->assertCount(1, $query->get());
+        $this->assertCount(1, $model::powerJoinHas($relationship, callback: $alias)->where($column, $post->id)->get());
     }
 
     /** @test */

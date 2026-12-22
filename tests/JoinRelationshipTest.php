@@ -1297,9 +1297,10 @@ class JoinRelationshipTest extends TestCase
             'relationship name different from the table' => [User::class, 'postsWithTrashed', ['postsWithTrashed' => $published]],
             'many to many relationship name' => [Group::class, 'recentPosts', ['recentPosts' => $published]],
             'many to many relationship name and pivot table' => [Group::class, 'recentPosts', [
-                'recentPosts' => $published,
-                'post_groups' => fn ($join) => $join->whereNotNull('post_groups.assigned_at'),
+                'recentPosts' => fn ($join) => $join->where('posts.id', '>', 0),
+                'post_groups' => fn ($join) => $join->where('post_groups.assigned_at', '>', now()->subHour()),
             ]],
+            'table name different from the relationship' => [User::class, 'postsWithTrashed', ['posts' => $published]],
             'grouped by relationship' => [Group::class, 'posts', ['posts' => ['posts' => $published]]],
             'full nested path' => [User::class, 'posts.comments', ['posts.comments' => fn ($join) => $join->where('comments.approved', true)]],
             'shared with other joins' => [User::class, 'posts', ['posts' => $published, 'comments' => fn ($join) => $join->where('comments.id', 0)]],
@@ -1313,7 +1314,7 @@ class JoinRelationshipTest extends TestCase
         foreach ([true, false] as $matches) {
             $post = factory(Post::class)->create(['published' => $matches]);
             factory(Comment::class)->create(['post_id' => $post->id, 'approved' => $matches]);
-            factory(Group::class)->create()->posts()->attach($post, ['assigned_at' => now()]);
+            factory(Group::class)->create()->posts()->attach($post, ['assigned_at' => $matches ? now() : now()->subDay()]);
         }
 
         $this->assertCount(1, $model::joinRelationship($relationship, $callback)->get());
@@ -1329,7 +1330,7 @@ class JoinRelationshipTest extends TestCase
             factory(Comment::class)->create(['post_id' => $post->id, 'votes' => $votes, 'body' => "comment {$index}"]);
         }
 
-        // Every condition has a different binding, so a binding in the wrong position changes the result.
+        // The bindings are different, except the two booleans, so a binding in the wrong position changes the result.
         $query = User::joinSub(Post::where('title', '!=', 'none')->select('user_id')->distinct(), 'authors', 'authors.user_id', '=', 'users.id')
             ->joinRelationship('posts', fn ($join) => $join->where('posts.published', true))
             ->joinRelationship('posts.comments', ['comments' => fn ($join) => $join->where('comments.votes', '>', 2)])
@@ -1400,5 +1401,40 @@ class JoinRelationshipTest extends TestCase
         }
 
         $this->assertEquals([$post->user_id], $query->joinRelationship('posts')->get()->modelKeys());
+    }
+
+    /** @test */
+    public function test_a_failed_callback_does_not_change_the_query()
+    {
+        $post = factory(Post::class)->state('published')->create();
+        factory(Post::class)->state('unpublished')->create();
+        foreach ([$post, factory(Post::class)->create()] as $related) {
+            factory(Group::class)->create()->posts()->attach($related);
+        }
+        $failing = fn ($join) => $join->where('posts.id', 0)->missingScope();
+        $published = fn ($join) => $join->where('posts.published', true)->where('posts.id', $post->id);
+
+        foreach ([Group::query(), Group::joinRelationship('posts'), User::query(), User::joinRelationship('posts')] as $query) {
+            try {
+                $query->joinRelationship('posts', $failing);
+                $this->fail('The scope should not exist.');
+            } catch (InvalidArgumentException) {
+            }
+
+            $this->assertEquals([$post->id], $query->joinRelationship('posts', $published)->pluck('posts.id')->all());
+        }
+    }
+
+    /** @test */
+    public function test_a_second_callback_changes_the_soft_delete_condition()
+    {
+        [$post, $deleted] = factory(Post::class, 2)->create();
+        $deleted->delete();
+        $query = User::joinRelationship('posts', fn ($join) => $join->orWhere('posts.id', 0));
+        $ids = fn ($callback) => $query->clone()->joinRelationship('posts', $callback)->orderBy('posts.id')->pluck('posts.id')->all();
+
+        $this->assertEquals([$deleted->id], $ids(fn ($join) => $join->onlyTrashed()));
+        $this->assertEquals([$post->id, $deleted->id], $ids(fn ($join) => $join->withTrashed()));
+        $this->assertEquals([$post->id], $query->pluck('posts.id')->all());
     }
 }

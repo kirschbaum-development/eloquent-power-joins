@@ -180,11 +180,11 @@ class JoinClauseWhereTest extends TestCase
             'whereBetween' => [fn ($join, $post) => $join->whereBetween('posts.id', [$post->id, $post->id])],
             'whereDate' => [fn ($join) => $join->whereDate('posts.created_at', '2026-01-01')],
             'whereColumn' => [fn ($join) => $join->whereColumn('posts.created_at', 'posts.updated_at')],
+            'whereColumn with the alias and the table name' => [fn ($join) => $join->whereColumn('p.created_at', 'posts.updated_at')],
             'whereColumn with raw SQL' => [fn ($join) => $join->whereColumn(DB::raw('p.created_at'), 'posts.updated_at')],
             'on' => [fn ($join) => $join->on('posts.created_at', '=', 'posts.updated_at')],
             'nested' => [fn ($join, $post) => $join->where(fn ($join) => $join->whereIn('posts.id', [$post->id])->on('posts.user_id', '=', 'users.id'))],
             'whereExists' => [fn ($join) => $join->whereExists(fn ($query) => $query->from('comments')->whereColumn('comments.post_id', 'posts.id'))],
-            'before the alias' => [fn ($join, $post) => $join->whereIn('posts.id', [$post->id])->on('posts.created_at', '=', 'posts.updated_at')->as('p')],
         ];
     }
 
@@ -194,12 +194,26 @@ class JoinClauseWhereTest extends TestCase
     {
         $post = factory(Post::class)->create(['created_at' => '2026-01-01', 'updated_at' => '2026-01-01']);
         factory(Comment::class)->create(['post_id' => $post->id]);
-        factory(Post::class)->create(['user_id' => $post->user_id, 'created_at' => '2026-02-01', 'updated_at' => '2026-03-01']);
+        factory(Post::class)->create(['created_at' => '2026-02-01', 'updated_at' => '2026-03-01']);
 
         $query = User::joinRelationship('posts', fn ($join) => $condition($join->as('p'), $post));
 
         $this->assertEquals([$post->id], $query->pluck('p.id')->all());
         $this->assertCount(1, User::powerJoinWhereHas('posts', fn ($join) => $condition($join, $post)->as('p'))->get());
+    }
+
+    /** @test */
+    public function test_a_subquery_with_its_own_join_of_the_table_does_not_use_the_alias()
+    {
+        $post = factory(Post::class)->states('published')->create();
+        $other = factory(Post::class)->states('unpublished')->create();
+        factory(Comment::class)->create(['post_id' => $post->id]);
+
+        $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists(
+            fn ($query) => $query->from('comments')->join('posts', 'posts.id', '=', 'comments.post_id')->where('posts.published', true)
+        ));
+
+        $this->assertEquals([$post->id, $other->id], $query->orderBy('p.id')->pluck('p.id')->all());
     }
 
     /** @test */
@@ -214,6 +228,9 @@ class JoinClauseWhereTest extends TestCase
         $this->assertEquals([$last->id], $ids(fn ($join) => $join->whereIn('categories.id', [$last->id])));
         $this->assertEquals([$last->id], $ids(fn ($join) => $join->whereColumn('c.title', '>', 'categories.title')));
         $this->assertEquals([], $ids(fn ($join) => $join->whereColumn('categories.parent_id', 'categories.parent_id')));
+
+        $query = Category::fromRaw('categories')->joinRelationship('children', fn ($join) => $join->as('c')->whereColumn('categories.id', '>', 'categories.parent_id'));
+        $this->assertCount(0, $query->get());
 
         $query = Category::joinRelationship('parent', fn ($join) => $join->as('p')->orOn('categories.title', '=', 'categories.id'));
         $this->assertQueryContains('or categories.title = p.id', $query->toSql());

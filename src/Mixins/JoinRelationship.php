@@ -16,6 +16,7 @@ use InvalidArgumentException;
 use Kirschbaum\PowerJoins\JoinsHelper;
 use Kirschbaum\PowerJoins\PowerJoinClause;
 use Kirschbaum\PowerJoins\StaticCache;
+use WeakMap;
 
 /**
  * @mixin Builder
@@ -269,6 +270,10 @@ class JoinRelationship
             /** @var ?Model */
             $latestModel = null;
 
+            // This can run inside the callback of another query, which still needs its aliases.
+            $outerAliases = StaticCache::$powerJoinAliasesCache ?? new WeakMap();
+            StaticCache::clear();
+
             $part = [];
             foreach ($relations as $relationName) {
                 $part[] = $relationName;
@@ -320,7 +325,7 @@ class JoinRelationship
                 }
             }
 
-            StaticCache::clear();
+            StaticCache::$powerJoinAliasesCache = $outerAliases;
 
             return $this;
         };
@@ -514,7 +519,7 @@ class JoinRelationship
             $callback = $joinHelper->getRelationshipCallback($relation, $relationName, $relatedModel, $joinHelper->formatJoinCallback($callback));
 
             $relation->performJoinForEloquentPowerJoins($this, 'leftPowerJoin', $callback, morphable: $morphable);
-            $relation->performHavingForEloquentPowerJoins($this, $operator, $count, $boolean);
+            $relation->performHavingForEloquentPowerJoins($this, $operator, $count, $morphable, $boolean);
 
             return $this;
         };
@@ -556,7 +561,7 @@ class JoinRelationship
                 $relation->performJoinForEloquentPowerJoins($this, 'leftPowerJoin', $relationCallback, morphable: $morphable);
 
                 if (count($relations) === ($index + 1)) {
-                    $relation->performHavingForEloquentPowerJoins($this, $operator, $count, $boolean);
+                    $relation->performHavingForEloquentPowerJoins($this, $operator, $count, $morphable, $boolean);
                 }
 
                 // The related table is always joined last, and its model knows the alias from the callback.

@@ -375,6 +375,11 @@ class PowerJoinHasTest extends TestCase
         $this->assertEquals([$postImage->id], $has(Image::class, 'imageable.user', Post::class));
         $this->assertEquals([$post->id], $has(Post::class, 'images.imageable', Post::class, ['imageable' => 'p']));
         $this->assertEquals([$userImage->id], $has(Image::class, 'imageable.posts', User::class, ['imageable' => 'u']));
+
+        // The nested join inside the callback has its own aliases.
+        $callback = ['imageable' => fn ($join) => $join->as('p')->whereNotIn('p.id', Post::joinRelationship('user.groups')->select('posts.id'))];
+        $this->assertEquals([$postImage->id], $has(Image::class, 'imageable.user', Post::class, $callback));
+        $this->assertEquals([$postImage->id], Image::joinRelationship('imageable.user', $callback, morphable: Post::class)->get()->modelKeys());
     }
 
     /** @test */

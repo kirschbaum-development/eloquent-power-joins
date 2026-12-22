@@ -538,14 +538,14 @@ class RelationshipsExtraMethods
      */
     public function performHavingForEloquentPowerJoins()
     {
-        return function ($builder, $operator, $count, string $boolean = 'and') {
+        return function ($builder, $operator, $count, ?string $morphable = null, string $boolean = 'and') {
             if (is_null($builder->getSelect())) {
                 $builder->select(sprintf('%s.*', JoinsHelper::getMainTableOrAlias($builder)));
             }
 
             // The related table is always joined last. Its alias can be different from the table name.
             $join = Arr::last($builder->getQuery()->joins);
-            $model = $join->getModel();
+            $model = JoinsHelper::make($builder->getModel())->getRelatedModel($this, $morphable);
             $key = $builder->getQuery()->getGrammar()->wrap(($join->alias ?? $join->tableName).'.'.$model->getKeyName());
 
             $builder

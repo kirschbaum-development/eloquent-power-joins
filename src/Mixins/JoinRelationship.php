@@ -109,12 +109,10 @@ class JoinRelationship
             JoinsHelper::ensureModelIsUniqueToQuery($this);
             JoinsHelper::clearCacheBeforeQuery($this);
 
-            // Check if the main table has an alias (e.g., "posts as p") and set it as the main table or alias if it does.
-            $fromClause = $this->getQuery()->from;
             $mainTableOrAlias = $this->getModel()->getTable();
-            if ($fromClause && is_string($fromClause) && preg_match('/^.+\s+as\s+["\'\`]?(.+?)["\'\`]?$/i', $fromClause, $matches)) {
+            if (($mainTableAlias = JoinsHelper::getMainTableAlias($this)) !== null) {
                 // Register the alias for the main model so joins use it
-                $mainTableOrAlias = $matches[1];
+                $mainTableOrAlias = $mainTableAlias;
                 StaticCache::setTableAliasForModel($this->getModel(), $mainTableOrAlias);
             }
 
@@ -139,12 +137,13 @@ class JoinRelationship
             }
 
             $relation = $this->getRelationWithoutConstraintsProxy($relationName);
-            $relationQuery = $relation->getQuery();
+            $relatedModel = $joinHelper->getRelatedModel($relation, $morphable);
             $alias = $joinHelper->getAliasName(
-                $useAlias,
+                // Joining only a morphTo relationship keeps the table name, unless the callback sets an alias.
+                $useAlias && !$relation instanceof MorphTo,
                 $relation,
                 $relationName,
-                $relationQuery->getModel()->getTable(),
+                $relatedModel->getTable(),
                 $relationCallback
             );
 
@@ -162,16 +161,18 @@ class JoinRelationship
             $aliasString = is_array($alias) ? implode('.', $alias) : $alias;
             $useAlias = $alias ? true : $useAlias;
 
+            // Different morphable classes are different joins, even if they have the same table.
+            $relatedKey = $relation instanceof MorphTo ? $relatedModel::class : $relatedModel->getTable();
             $relationJoinCache = $alias
-                ? "{$aliasString}.{$relationQuery->getModel()->getTable()}.{$relationName}"
-                : "{$relationQuery->getModel()->getTable()}.{$relationName}";
+                ? "{$aliasString}.{$relatedKey}.{$relationName}"
+                : "{$relatedKey}.{$relationName}";
 
             if ($joinHelper->relationshipAlreadyJoined($this->getModel(), $relationJoinCache)) {
                 return $this;
             }
 
             if ($useAlias) {
-                StaticCache::setTableAliasForModel($relation->getModel(), $alias);
+                StaticCache::setTableAliasForModel($relatedModel, $alias);
             }
 
             $joinHelper->markRelationshipAsAlreadyJoined($this->getModel(), $relationJoinCache);
@@ -187,7 +188,7 @@ class JoinRelationship
 
             // Clear only the related model's alias from cache after join is performed
             if ($useAlias) {
-                unset(StaticCache::$powerJoinAliasesCache[$relation->getModel()]);
+                unset(StaticCache::$powerJoinAliasesCache[$relatedModel]);
             }
 
             return $this;
@@ -279,7 +280,7 @@ class JoinRelationship
             bool $disableExtraConditions = false,
             ?string $morphable = null,
         ) {
-            if ($callback && !is_array($callback)) {
+            if ($callback && (!is_array($callback) || is_callable($callback))) {
                 throw new InvalidArgumentException("Joining the nested relationship [{$relationships}] requires an array of callbacks, using the relationship names as keys.");
             }
 
@@ -294,6 +295,7 @@ class JoinRelationship
                 $fullRelationName = join('.', $part);
 
                 $relation = $this->getRelationWithoutConstraintsProxy($relationName, $latestModel);
+                $relatedModel = $joinHelper->getRelatedModel($relation, $morphable);
                 $relationCallback = null;
 
                 if ($callback && is_array($callback) && isset($callback[$relationName])) {
@@ -304,12 +306,11 @@ class JoinRelationship
                     $relationCallback = $callback[$fullRelationName];
                 }
 
-                // Joins of morphTo relationships only use the aliases set in the callback.
                 $alias = $joinHelper->getAliasName(
-                    $useAlias && !$relation instanceof MorphTo,
+                    $useAlias,
                     $relation,
                     $relationName,
-                    $relation->getQuery()->getModel()->getTable(),
+                    $relatedModel->getTable(),
                     $relationCallback
                 );
 
@@ -328,18 +329,19 @@ class JoinRelationship
                 $aliasString = is_array($alias) ? implode('.', $alias) : $alias;
                 $useAlias = $alias ? true : $useAlias;
 
+                $relatedKey = $relation instanceof MorphTo ? $relatedModel::class : $relatedModel->getTable();
+
                 if ($alias) {
                     $relationJoinCache = $latestModel
-                        ? "{$aliasString}.{$relation->getQuery()->getModel()->getTable()}.{$latestModel->getTable()}.{$relationName}"
-                        : "{$aliasString}.{$relation->getQuery()->getModel()->getTable()}.{$relationName}";
+                        ? "{$aliasString}.{$relatedKey}.{$latestModel->getTable()}.{$relationName}"
+                        : "{$aliasString}.{$relatedKey}.{$relationName}";
                 } else {
                     $relationJoinCache = $latestModel
-                        ? "{$relation->getQuery()->getModel()->getTable()}.{$latestModel->getTable()}.{$relationName}"
-                        : "{$relation->getQuery()->getModel()->getTable()}.{$relationName}";
+                        ? "{$relatedKey}.{$latestModel->getTable()}.{$relationName}"
+                        : "{$relatedKey}.{$relationName}";
                 }
 
-                // A morphTo relationship only knows its related model through the morphable class.
-                $latestModel = $relation instanceof MorphTo && $morphable ? new $morphable() : $relation->getModel();
+                $latestModel = $relatedModel;
 
                 // The next relationship joins on the related table, which is the last alias.
                 if ($relatedAlias = is_array($alias) ? end($alias) : $alias) {
@@ -579,21 +581,23 @@ class JoinRelationship
     public function hasNestedUsingJoins(): Closure
     {
         return function (string $relations, string $operator = '>=', int $count = 1, string $boolean = 'and', Closure|array|string|null $callback = null): static {
+            $relationships = $relations;
             $relations = explode('.', $relations);
 
             /** @var Relation */
             $latestRelation = null;
-            $callbackIgnored = is_callable($callback);
+            $singleCallback = is_callable($callback);
+            $callbackApplied = false;
 
             foreach ($relations as $index => $relation) {
                 $relationName = $relation;
 
                 $relation = $this->getRelationWithoutConstraintsProxy($relationName, $latestRelation?->getModel());
 
-                if (is_callable($callback)) {
-                    // The closure may use columns that are not joined yet, so many to many relationships need the array syntax.
+                if ($singleCallback) {
+                    // A single callback is shared by all the relationships, except many to many ones, which need the array syntax.
                     $relationCallback = $relation instanceof BelongsToMany ? null : $callback;
-                    $callbackIgnored = $callbackIgnored && !$relationCallback;
+                    $callbackApplied = $callbackApplied || $relationCallback;
                 } else {
                     $relationCallback = $callback[$relationName] ?? null;
                 }
@@ -607,8 +611,8 @@ class JoinRelationship
                 $latestRelation = $relation;
             }
 
-            if ($callbackIgnored) {
-                throw new InvalidArgumentException('Nested many to many relationships require an array of callbacks, using the relationship names as keys.');
+            if ($singleCallback && !$callbackApplied) {
+                throw new InvalidArgumentException("The nested many to many relationships [{$relationships}] require an array of callbacks, using the relationship names as keys.");
             }
 
             return $this;
@@ -617,7 +621,7 @@ class JoinRelationship
 
     public function powerJoinDoesntHave(): Closure
     {
-        return function ($relation, $boolean = 'and', ?Closure $callback = null) {
+        return function ($relation, $boolean = 'and', Closure|array|null $callback = null) {
             return $this->powerJoinHas($relation, '<', 1, $boolean, $callback);
         };
     }

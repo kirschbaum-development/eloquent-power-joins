@@ -26,7 +26,7 @@ namespace Illuminate\Database\Eloquent {
         public function rightJoinRelationshipUsingAlias(string $relationName, Closure|array|string $callback = null, bool $disableExtraConditions = false, string $morphable = null) {}
 
         /** @return static */
-        public function joinNestedRelationship(string $relationships, Closure|array|string $callback = null, string $joinType = 'join', bool $useAlias = false, bool $disableExtraConditions = false, ?string $morphable = null) {}
+        public function joinNestedRelationship(string $relationships, ?array $callback = null, string $joinType = 'join', bool $useAlias = false, bool $disableExtraConditions = false, ?string $morphable = null) {}
 
         /** @return static */
         public function orderByPowerJoins(string|array $sort, string $direction = 'asc', ?string $aggregation = null, $joinType = 'join', $aliases = null) {}
@@ -68,7 +68,7 @@ namespace Illuminate\Database\Eloquent {
         public function powerJoinHas(string $relation, string $operator = '>=', int $count = 1, string $boolean = 'and', Closure|array|string $callback = null, ?string $morphable = null) {}
 
         /** @return static */
-        public function powerJoinDoesntHave(string $relation, string $boolean = 'and', Closure|array|string $callback = null) {}
+        public function powerJoinDoesntHave(string $relation, string $boolean = 'and', Closure|array|null $callback = null) {}
 
         /** @return static */
         public function powerJoinWhereHas(string $relation, Closure|array|string $callback = null, string $operator = '>=', int $count = 1) {}

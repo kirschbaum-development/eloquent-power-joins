@@ -117,13 +117,14 @@ class PowerJoinHasTest extends TestCase
             'posts' => fn ($query) => $query->where('posts.published', true),
         ])->get());
 
-        $filter = new class {
-            public function published($join)
-            {
-                $join->where('posts.published', true);
-            }
-        };
-        $this->assertCount(1, User::powerJoinWhereHas('posts.comments', [$filter, 'published'])->get());
+        $this->assertCount(1, User::powerJoinWhereHas('posts.comments', [$this, 'published'])->get());
+
+        // a single callback applies to every relationship
+        $tables = [];
+        User::powerJoinWhereHas('posts.comments', function ($join) use (&$tables) {
+            $tables[] = $join->tableName;
+        });
+        $this->assertEquals(['posts', 'comments'], $tables);
     }
 
     /** @test */
@@ -202,11 +203,42 @@ class PowerJoinHasTest extends TestCase
         $this->assertEquals([$group2->id], Group::powerJoinDoesntHave('posts', callback: $published)->pluck('groups.id')->all());
         $this->assertEquals([$user1->id], User::powerJoinWhereHas('groups.posts', ['posts' => $published])->pluck('users.id')->all());
 
+        $this->assertEquals([$group1->id], Group::powerJoinWhereHas('posts', [$this, 'published'])->pluck('groups.id')->all());
+        $this->assertEquals([$user2->id], User::powerJoinDoesntHave('groups.posts', callback: ['posts' => $published])->pluck('users.id')->all());
+
         // the closure only reaches the relationships which are not many to many
+        $tag = factory(Tag::class)->create();
+        Post::all()->each(fn ($post) => $post->tags()->attach($tag));
+        $this->assertEquals([$user1->id], User::powerJoinWhereHas('posts.tags', $published)->pluck('users.id')->all());
         $this->assertEquals([$group1->id], Group::powerJoinWhereHas('posts.user', fn ($join) => $join->where('users.id', $user1->id))->pluck('groups.id')->all());
 
         $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('groups.posts');
         User::powerJoinWhereHas('groups.posts', $published);
+    }
+
+    public function published($join)
+    {
+        $join->where('posts.published', true);
+    }
+
+    /** @test */
+    public function test_where_has_with_joins_and_alias()
+    {
+        [$parent, $child] = factory(Group::class)->times(2)->create();
+        $parent->parentGroups()->attach($child);
+        $child->posts()->attach(factory(Post::class)->create());
+        // the alias has to be quoted, and joins inside the callback must not affect it
+        $alias = function ($join) {
+            $join->as('joined-table');
+            User::joinRelationship('posts.comments');
+        };
+
+        // counts the joined groups, not the groups being queried
+        $this->assertEquals([$parent->id], Group::powerJoinWhereHas('parentGroups', $alias)->pluck('groups.id')->all());
+        $this->assertEquals([$child->id], Group::powerJoinDoesntHave('parentGroups', callback: $alias)->pluck('groups.id')->all());
+        $this->assertEquals([$parent->id], Group::powerJoinWhereHas('parentGroups.posts', ['posts' => $alias, 'parentGroups' => fn ($join) => $join->as('g')])->pluck('groups.id')->all());
+        $this->assertEquals([$child->id], Group::powerJoinWhereHas('posts', $alias)->pluck('groups.id')->all());
     }
 
     public function test_power_join_has_with_morph_to()
@@ -221,7 +253,7 @@ class PowerJoinHasTest extends TestCase
             ->get();
 
         $userImagesQueried = Image::query()
-            ->powerJoinHas('imageable', morphable: User::class)
+            ->powerJoinHas('imageable', morphable: User::class, callback: fn ($query) => $query->as('owner'))
             ->get();
 
         $this->assertCount(1, $postImagesQueried);
@@ -232,6 +264,20 @@ class PowerJoinHasTest extends TestCase
 
         $this->assertCount(1, $userImagesQueried);
         $this->assertTrue($userImage->is($userImagesQueried->sole()));
+        $this->assertEquals(1, $userImagesQueried->sole()->users_count);
+    }
+
+    /** @test */
+    public function test_power_join_has_with_morph_to_ignores_the_alias_of_another_query()
+    {
+        $post = factory(Post::class)->create();
+        $image = factory(Image::class)->state('owner:post')->create(['imageable_id' => $post->id]);
+
+        // reuses the model instance of an earlier query with an alias
+        $image->newQuery()->from('images as old')->joinRelationship('translations')->toSql();
+
+        $this->assertEquals([$image->id], $image->newQuery()->powerJoinHas('imageable', morphable: Post::class)->pluck('images.id')->all());
+        $this->assertEquals([$image->id], Image::from('images as i')->select('i.*')->groupBy('i.id')->powerJoinHas('imageable', morphable: Post::class)->get()->modelKeys());
     }
 
     /** @test */

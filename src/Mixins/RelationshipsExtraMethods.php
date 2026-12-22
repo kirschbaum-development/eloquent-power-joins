@@ -17,7 +17,9 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\Relations\MorphToMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
+use Kirschbaum\PowerJoins\JoinsHelper;
 use Kirschbaum\PowerJoins\PowerJoinClause;
 use Kirschbaum\PowerJoins\StaticCache;
 use ReflectionFunction;
@@ -101,8 +103,8 @@ class RelationshipsExtraMethods
     public function performJoinForEloquentPowerJoins()
     {
         return function ($builder, $joinType = 'leftJoin', $callback = null, $alias = null, bool $disableExtraConditions = false, ?string $morphable = null) {
-            // A closure without a table name applies to the related table, not to the pivot table.
-            if ($callback instanceof Closure && $this instanceof BelongsToMany) {
+            // A callback without a table name applies to the related table, not to the pivot table.
+            if (is_callable($callback) && $this instanceof BelongsToMany) {
                 $callback = [$this->getModel()->getTable() => $callback];
             }
 
@@ -316,12 +318,21 @@ class RelationshipsExtraMethods
             /** @var Model */
             $modelInstance = new $morphable();
 
-            $builder->{$joinType}($modelInstance->getTable(), function ($join) use ($modelInstance, $callback, $disableExtraConditions) {
+            // The cached alias of the main model can be from another query, so the current query decides.
+            $parentTable = $this->parent === $builder->getModel()
+                ? JoinsHelper::getMainTableAlias($builder) ?? $this->parent->getTable()
+                : StaticCache::getTableOrAliasForModel($this->parent);
+
+            $builder->{$joinType}($modelInstance->getTable(), function ($join) use ($modelInstance, $callback, $alias, $parentTable, $disableExtraConditions) {
+                if ($alias) {
+                    $join->as($alias);
+                }
+
                 $join->on(
-                    "{$this->getModel()->getTable()}.{$this->getForeignKeyName()}",
+                    "{$parentTable}.{$this->getForeignKeyName()}",
                     '=',
                     "{$modelInstance->getTable()}.{$modelInstance->getKeyName()}"
-                )->where("{$this->getModel()->getTable()}.{$this->getMorphType()}", '=', $modelInstance->getMorphClass());
+                )->where("{$parentTable}.{$this->getMorphType()}", '=', $modelInstance->getMorphClass());
 
                 if ($disableExtraConditions === false && $this->usesSoftDeletes($modelInstance->getScopes())) {
                     $join->whereNull($modelInstance->getQualifiedDeletedAtColumn());
@@ -523,17 +534,15 @@ class RelationshipsExtraMethods
                 $builder->select(sprintf('%s.*', $builder->getModel()->getTable()));
             }
 
-            if ($morphable) {
-                $modelInstance = new $morphable();
+            $model = $morphable ? new $morphable() : $this->query->getModel();
 
-                $builder
-                    ->selectRaw(sprintf('count(%s) as %s_count', $modelInstance->getQualifiedKeyName(), Str::replace('.', '_', $modelInstance->getTable())))
-                    ->havingRaw(sprintf('count(%s) %s %d', $modelInstance->getQualifiedKeyName(), $operator, $count));
-            } else {
-                $builder
-                    ->selectRaw(sprintf('count(%s) as %s_count', $this->query->getModel()->getQualifiedKeyName(), Str::replace('.', '_', $this->query->getModel()->getTable())))
-                    ->havingRaw(sprintf('count(%s) %s %d', $this->query->getModel()->getQualifiedKeyName(), $operator, $count));
-            }
+            // The related table is always joined last. Its alias can be different from the table name.
+            $join = Arr::last($builder->getQuery()->joins);
+            $key = $builder->getQuery()->getGrammar()->wrap(($join->alias ?? $join->tableName).'.'.$model->getKeyName());
+
+            $builder
+                ->selectRaw(sprintf('count(%s) as %s_count', $key, Str::replace('.', '_', $model->getTable())))
+                ->havingRaw(sprintf('count(%s) %s %d', $key, $operator, $count));
         };
     }
 

@@ -5,6 +5,7 @@ namespace Kirschbaum\PowerJoins\Tests;
 use Illuminate\Database\PostgresConnection;
 use Illuminate\Support\Facades\DB;
 use Kirschbaum\PowerJoins\Tests\Models\Address;
+use Kirschbaum\PowerJoins\Tests\Models\Category;
 use Kirschbaum\PowerJoins\Tests\Models\Comment;
 use Kirschbaum\PowerJoins\Tests\Models\Post;
 use Kirschbaum\PowerJoins\Tests\Models\RequestedAddress;
@@ -252,5 +253,17 @@ class OrderByTest extends TestCase
 
         // making sure left join do not throw exceptions
         Address::orderByLeftPowerJoins('latest_requested_address.created_at', 'desc')->get();
+    }
+
+    /** @test */
+    public function test_order_by_an_aggregation_uses_the_alias_of_the_main_table()
+    {
+        [$one, $two] = factory(Category::class, 2)->create();
+        factory(Post::class)->create(['category_id' => $one->id]);
+        factory(Post::class, 2)->create(['category_id' => $two->id]);
+
+        $query = Category::from('categories as c')->orderByPowerJoinsCount('posts.id', 'desc');
+
+        $this->assertEquals([$two->id, $one->id], $query->get()->modelKeys());
     }
 }

@@ -121,13 +121,26 @@ class RelationshipsExtraMethods
     }
 
     /**
+     * Get the name that the query uses for the parent table of the join.
+     */
+    protected function getParentTableOrAlias()
+    {
+        return function (Builder $builder, Model $parent): string {
+            // A model can be reused in many queries, so the alias of the main table comes from the query.
+            return $parent === $builder->getModel()
+                ? JoinsHelper::getMainTableOrAlias($builder)
+                : StaticCache::getTableOrAliasForModel($parent);
+        };
+    }
+
+    /**
      * Perform the JOIN clause for the BelongsTo (or similar) relationships.
      */
     protected function performJoinForEloquentPowerJoinsForBelongsTo()
     {
         return function ($query, $joinType, $callback = null, $alias = null, bool $disableExtraConditions = false) {
             $joinedTable = $this->query->getModel()->getTable();
-            $parentTable = StaticCache::getTableOrAliasForModel($this->parent);
+            $parentTable = $this->getParentTableOrAlias($query, $this->parent);
 
             $query->{$joinType}($joinedTable, function ($join) use ($callback, $joinedTable, $parentTable, $alias, $disableExtraConditions) {
                 if ($alias) {
@@ -164,7 +177,7 @@ class RelationshipsExtraMethods
             [$alias1, $alias2] = $alias;
 
             $joinedTable = $alias1 ?: $this->getTable();
-            $parentTable = StaticCache::getTableOrAliasForModel($this->parent);
+            $parentTable = $this->getParentTableOrAlias($builder, $this->parent);
 
             $builder->{$joinType}($this->getTable(), function ($join) use ($callback, $joinedTable, $parentTable, $alias1, &$pivotJoin) {
                 $pivotJoin = $join;
@@ -222,7 +235,7 @@ class RelationshipsExtraMethods
             [$alias1, $alias2] = $alias;
 
             $joinedTable = $alias1 ?: $this->getTable();
-            $parentTable = StaticCache::getTableOrAliasForModel($this->parent);
+            $parentTable = $this->getParentTableOrAlias($builder, $this->parent);
             $onPivot = !$disableExtraConditions && $this->hasConditionsOnlyOnTable($this->getTable());
 
             $builder->{$joinType}($this->getTable(), function ($join) use ($callback, $joinedTable, $parentTable, $alias1, $onPivot, &$pivotJoin) {
@@ -281,7 +294,7 @@ class RelationshipsExtraMethods
     protected function performJoinForEloquentPowerJoinsForMorph()
     {
         return function ($builder, $joinType, $callback = null, $alias = null, bool $disableExtraConditions = false) {
-            $parentTable = StaticCache::getTableOrAliasForModel($this->parent);
+            $parentTable = $this->getParentTableOrAlias($builder, $this->parent);
 
             $builder->{$joinType}($this->getModel()->getTable(), function ($join) use ($callback, $disableExtraConditions, $alias, $parentTable) {
                 if ($alias) {
@@ -318,10 +331,7 @@ class RelationshipsExtraMethods
             /** @var Model */
             $modelInstance = new $morphable();
 
-            // The cached alias of the main model can be from another query, so the current query decides.
-            $parentTable = $this->parent === $builder->getModel()
-                ? JoinsHelper::getMainTableAlias($builder) ?? $this->parent->getTable()
-                : StaticCache::getTableOrAliasForModel($this->parent);
+            $parentTable = $this->getParentTableOrAlias($builder, $this->parent);
 
             $builder->{$joinType}($modelInstance->getTable(), function ($join) use ($modelInstance, $callback, $alias, $parentTable, $disableExtraConditions) {
                 if ($alias) {
@@ -358,7 +368,7 @@ class RelationshipsExtraMethods
     {
         return function ($builder, $joinType, $callback = null, $alias = null, bool $disableExtraConditions = false) {
             $joinedTable = $alias ?: $this->query->getModel()->getTable();
-            $parentTable = StaticCache::getTableOrAliasForModel($this->parent);
+            $parentTable = $this->getParentTableOrAlias($builder, $this->parent);
 
             $builder->{$joinType}($this->query->getModel()->getTable(), function ($join) use ($callback, $joinedTable, $parentTable, $alias, $disableExtraConditions) {
                 if ($alias) {
@@ -461,18 +471,18 @@ class RelationshipsExtraMethods
             [$alias1, $alias2] = $alias;
             $throughTable = $alias1 ?: $this->getThroughParent()->getTable();
             $farTable = $alias2 ?: $this->getModel()->getTable();
+            $farParentTable = $this->getParentTableOrAlias($builder, $this->getFarParent());
 
             // The conditions stay on the intermediate table, unless they need the far table too.
             $onThroughTable = $this->hasConditionsOnlyOnTable($this->getThroughParent()->getTable());
 
-            $builder->{$joinType}($this->getThroughParent()->getTable(), function (PowerJoinClause $join) use ($callback, $throughTable, $alias1, $disableExtraConditions, $onThroughTable, &$throughJoin) {
+            $builder->{$joinType}($this->getThroughParent()->getTable(), function (PowerJoinClause $join) use ($callback, $throughTable, $farParentTable, $alias1, $disableExtraConditions, $onThroughTable, &$throughJoin) {
                 $throughJoin = $join;
 
                 if ($alias1) {
                     $join->as($alias1);
                 }
 
-                $farParentTable = StaticCache::getTableOrAliasForModel($this->getFarParent());
                 $join->on(
                     "{$throughTable}.{$this->getFirstKeyName()}",
                     '=',
@@ -531,7 +541,7 @@ class RelationshipsExtraMethods
     {
         return function ($builder, $operator, $count, ?string $morphable = null) {
             if (is_null($builder->getSelect())) {
-                $builder->select(sprintf('%s.*', $builder->getModel()->getTable()));
+                $builder->select(sprintf('%s.*', JoinsHelper::getMainTableOrAlias($builder)));
             }
 
             $model = $morphable ? new $morphable() : $this->query->getModel();

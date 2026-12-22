@@ -3,6 +3,7 @@
 namespace Kirschbaum\PowerJoins;
 
 use Closure;
+use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
@@ -10,6 +11,7 @@ use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Database\Eloquent\Relations\HasOneOrManyThrough;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Support\Str;
 use WeakMap;
 
 class JoinsHelper
@@ -159,9 +161,28 @@ class JoinsHelper
      */
     public static function getMainTableAlias($query): ?string
     {
-        $from = $query->getQuery()->from;
+        $baseQuery = $query->getQuery();
 
-        return is_string($from) && preg_match('/^.+\s+as\s+["\'\`]?(.+?)["\'\`]?$/i', $from, $matches) ? $matches[1] : null;
+        if (!$baseQuery->from instanceof Expression) {
+            return is_string($baseQuery->from) && preg_match('/^.+\s+as\s+["\'\`]?(.+?)["\'\`]?$/i', $baseQuery->from, $matches) ? $matches[1] : null;
+        }
+
+        // Raw SQL has an alias when it is a single table or a single subquery.
+        $sql = (string) $baseQuery->from->getValue($baseQuery->getGrammar());
+        if (!preg_match('/^\s*(?:[^\s,()]+|(\((?:[^()]++|(?1))*+\)))\s+as\s+["\'\`\[]?([^\s,()"\'\`\]]+)["\'\`\]]?\s*$/i', $sql, $matches)) {
+            return null;
+        }
+
+        // fromSub() adds the table prefix to the alias, and the columns get it again.
+        return Str::chopStart($matches[2], $baseQuery->getConnection()->getTablePrefix());
+    }
+
+    /**
+     * Get the name that the query uses for its main table.
+     */
+    public static function getMainTableOrAlias($query): string
+    {
+        return static::getMainTableAlias($query) ?? $query->getModel()->getTable();
     }
 
     /**

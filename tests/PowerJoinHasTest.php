@@ -3,6 +3,7 @@
 namespace Kirschbaum\PowerJoins\Tests;
 
 use InvalidArgumentException;
+use Kirschbaum\PowerJoins\Tests\Models\Category;
 use Kirschbaum\PowerJoins\Tests\Models\Comment;
 use Kirschbaum\PowerJoins\Tests\Models\Group;
 use Kirschbaum\PowerJoins\Tests\Models\Image;
@@ -321,5 +322,33 @@ class PowerJoinHasTest extends TestCase
 
         $this->assertCount(2, $posts);
         $this->assertCount(2, $postsLatest);
+    }
+
+    /** @test */
+    public function test_power_join_has_uses_the_alias_of_the_main_table()
+    {
+        [$parent, $other] = factory(Category::class, 2)->create();
+        $child = factory(Category::class)->create(['parent_id' => $parent->id]);
+        $post = factory(Post::class)->create(['category_id' => $child->id]);
+        factory(Comment::class)->create(['post_id' => $post->id]);
+        $group = factory(Group::class)->create();
+        $group->posts()->attach($post);
+        factory(Group::class)->create();
+
+        $this->assertEquals([$parent->id], Category::from('categories as c')->powerJoinHas('children', callback: fn ($join) => $join->as('children'))->get()->modelKeys());
+        $this->assertEquals([$child->id], Category::from('categories as c')->powerJoinHas('posts.comments')->get()->modelKeys());
+        $this->assertEquals([$group->id], Group::from('groups as g')->powerJoinHas('posts')->get()->modelKeys());
+        $this->assertEquals([$parent->id, $other->id], Category::from('categories as c')->powerJoinDoesntHave('posts')->orderBy('c.id')->get()->modelKeys());
+    }
+
+    /** @test */
+    public function test_the_alias_of_the_main_table_does_not_leak_to_other_queries_of_the_model()
+    {
+        $post = factory(Post::class)->create();
+        $category = new Category();
+        $category->newQuery()->from('categories as prior')->joinRelationship('posts')->toSql();
+
+        $this->assertEquals([$post->category_id], $category->newQuery()->powerJoinHas('posts')->get()->modelKeys());
+        $this->assertEquals([$post->category_id], $category->newQuery()->from('categories as c')->powerJoinHas('posts')->get()->modelKeys());
     }
 }

@@ -208,6 +208,10 @@ class JoinClauseWhereTest extends TestCase
             'join' => [fn ($query) => $query->from('comments')->join('posts', 'posts.id', '=', 'comments.post_id')->where('posts.published', true)],
             'alias' => [fn ($query) => $query->from('comments as posts')->where('posts.votes', 5)],
             'alias of a join' => [fn ($query) => $query->from('users')->join('comments as posts', 'posts.user_id', '=', 'users.id')->where('posts.votes', 5)],
+            'join inside a join' => [fn ($query) => $query->from('users')->join('comments', fn ($join) => $join
+                ->join('posts', 'posts.id', '=', 'comments.post_id')
+                ->on('comments.user_id', '=', 'users.id')
+            )->where('posts.published', true)],
             'raw join' => [fn ($query) => $query->fromRaw('posts join comments on comments.post_id = posts.id')->where('posts.published', true)],
             'raw alias' => [fn ($query) => $query->fromRaw('comments posts')->where('posts.votes', 5)],
             'raw list' => [fn ($query) => $query->fromRaw('posts, comments')->whereColumn('comments.post_id', 'posts.id')->where('posts.published', true)],

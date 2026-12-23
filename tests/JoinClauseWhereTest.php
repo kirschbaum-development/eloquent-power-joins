@@ -234,17 +234,40 @@ class JoinClauseWhereTest extends TestCase
         factory(Comment::class)->create(['post_id' => $first->id]);
 
         $subqueries = [
-            fn ($query) => $query->fromRaw('posts newer')->whereColumn('newer.id', '>', 'posts.id'),
-            fn ($query) => $query->fromRaw("comments join users on users.id = comments.user_id and users.name not in ('admin', 'posts')")->whereColumn('comments.post_id', 'posts.id'),
+            'another alias of the table' => fn ($query) => $query->fromRaw('posts newer')->whereColumn('newer.id', '>', 'posts.id'),
+            'the name as a text' => fn ($query) => $query->fromRaw("comments join users on users.id = comments.user_id and users.name not in ('admin', 'posts')")->whereColumn('comments.post_id', 'posts.id'),
         ];
 
-        foreach ($subqueries as $subquery) {
+        foreach ($subqueries as $case => $subquery) {
             User::resolveRelationUsing('firstPosts', fn (User $user) => $user->hasMany(Post::class)->whereExists($subquery));
 
             $query = User::joinRelationship('posts')->joinRelationship('firstPosts', 'p')->where('posts.id', $last->id);
 
-            $this->assertEquals([$first->id], $query->pluck('p.id')->all());
+            $this->assertEquals([$first->id], $query->pluck('p.id')->all(), $case);
         }
+    }
+
+    /** @test */
+    public function test_a_subquery_can_write_a_table_with_a_schema_in_another_way()
+    {
+        $model = new class extends Post {
+            protected $table = 'blog.posts';
+        };
+        User::resolveRelationUsing('blogPosts', fn (User $user) => $user->hasMany($model::class, 'user_id'));
+
+        foreach (['posts', DB::raw('"blog"."posts"'), DB::raw('blog . posts')] as $table) {
+            $query = User::joinRelationship('blogPosts', fn ($join) => $join->as('p')->whereExists(
+                fn ($query) => $query->from($table)->where('blog.posts.published', true)
+            ));
+
+            $this->assertQueryContains('where blog.posts.published = ?', $query->toSql());
+        }
+
+        $query = User::joinRelationship('blogPosts', fn ($join) => $join->as('p')->whereExists(
+            fn ($query) => $query->from('comments')->whereColumn('comments.post_id', 'blog.posts.id')
+        ));
+
+        $this->assertQueryContains('where comments.post_id = p.id', $query->toSql());
     }
 
     /** @test */

@@ -209,6 +209,7 @@ class JoinClauseWhereTest extends TestCase
             'alias' => [fn ($query) => $query->from('comments as posts')->where('posts.votes', 5)],
             'alias of a join' => [fn ($query) => $query->from('users')->join('comments as posts', 'posts.user_id', '=', 'users.id')->where('posts.votes', 5)],
             'raw join' => [fn ($query) => $query->fromRaw('posts join comments on comments.post_id = posts.id')->where('posts.published', true)],
+            'raw join in parentheses' => [fn ($query) => $query->fromRaw('((select 1 as one) as other cross join (posts join comments on comments.post_id = posts.id))')->where('posts.published', true)],
             'raw list' => [fn ($query) => $query->fromRaw('posts, comments')->whereColumn('comments.post_id', 'posts.id')->where('posts.published', true)],
         ];
     }
@@ -224,6 +225,21 @@ class JoinClauseWhereTest extends TestCase
         $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists($subquery));
 
         $this->assertEquals([$post->id, $other->id], $query->whereKey([$post->user_id, $other->user_id])->orderBy('p.id')->pluck('p.id')->all());
+    }
+
+    /** @test */
+    public function test_raw_sql_with_the_table_name_in_a_text_or_a_subquery_uses_the_alias()
+    {
+        [$post] = factory(Post::class, 2)->create();
+        factory(Comment::class)->create(['post_id' => $post->id]);
+
+        $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists(
+            fn ($query) => $query
+                ->fromRaw("(select comments.*, ')' as note from comments, posts union select comments.*, '(' from comments) as c join users as u on u.id = c.user_id and u.name <> 'posts'")
+                ->whereColumn('c.post_id', 'posts.id')
+        ));
+
+        $this->assertEquals([$post->id], $query->pluck('p.id')->all());
     }
 
     /** @test */

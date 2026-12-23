@@ -1318,6 +1318,193 @@ class JoinRelationshipTest extends TestCase
     }
 
     /** @test */
+    public function test_a_second_callback_is_added_to_the_existing_join()
+    {
+        $user = factory(User::class)->create();
+        foreach ([[true, true, 5], [true, false, 5], [false, true, 5], [true, true, 1]] as $index => [$published, $reviewed, $votes]) {
+            $post = factory(Post::class)->create(['user_id' => $user->id, 'published' => $published, 'reviewed' => $reviewed]);
+            factory(Comment::class)->create(['post_id' => $post->id, 'votes' => $votes, 'body' => "comment {$index}"]);
+        }
+
+        // The bindings are different, except the two booleans, so a binding in the wrong position changes the result.
+        $query = User::joinSub(Post::where('title', '!=', 'none')->select('user_id')->distinct(), 'authors', 'authors.user_id', '=', 'users.id')
+            ->joinRelationship('posts', fn ($join) => $join->where('posts.published', true))
+            ->joinRelationship('posts.comments', ['comments' => fn ($join) => $join->where('comments.votes', '>', 2)])
+            ->where('users.name', $user->name);
+        $clone = $query->clone();
+
+        $query->joinRelationship('posts.comments', [
+            'posts' => fn ($join) => $join->where('posts.reviewed', true)->where('posts.title', '!=', 'other'),
+            'comments' => fn ($join) => $join->where('comments.votes', '<', 9),
+        ])->joinRelationship('posts', ['posts' => fn ($join) => $join->where('posts.slug', '!=', 'third')]);
+
+        $this->assertSame(['none', true, true, 'other', 'third', 2, 9, $user->name], $query->getBindings());
+        $this->assertEquals(['comment 0'], $query->pluck('comments.body')->all());
+        $this->assertEquals(['comment 0', 'comment 1'], $clone->orderBy('comments.id')->pluck('comments.body')->all());
+    }
+
+    /** @test */
+    public function test_a_second_callback_with_two_joined_tables()
+    {
+        [$group, $other] = factory(Group::class, 2)->create();
+        [$post, $unpublished] = [factory(Post::class)->create(), factory(Post::class)->state('unpublished')->create()];
+        $group->posts()->attach([$post->id, $unpublished->id], ['assigned_at' => now()]);
+        $other->posts()->attach([$post->id, $unpublished->id]);
+
+        $query = Group::joinRelationship('posts', fn ($join) => $join->where('posts.published', true))
+            ->joinRelationship('posts', ['post_groups' => fn ($join) => $join->where('post_groups.assigned_at', '>', now()->subDay())]);
+
+        $this->assertEquals([$group->id], $query->get()->modelKeys());
+    }
+
+    /** @test */
+    public function test_a_second_callback_does_not_change_the_comparisons_with_the_parent_table()
+    {
+        // The parent has a higher parent_id than its own ID, but the child doesn't.
+        [$parent, $other] = factory(Category::class, 2)->create();
+        $parent->forceFill(['parent_id' => $other->id])->save();
+        $child = factory(Category::class)->create(['parent_id' => $parent->id]);
+        $query = Category::joinRelationship('children', fn ($join) => $join->as('kid')->whereColumn('categories.id', '<', 'categories.parent_id'));
+
+        foreach (['kid', fn ($join) => $join->as('kid')->on('kid.id', '>', 'categories.id')] as $callback) {
+            $this->assertEquals([$child->id], $query->clone()->joinRelationship('children', $callback)->pluck('kid.id')->all());
+        }
+    }
+
+    /** @test */
+    public function test_a_second_callback_uses_the_current_main_table()
+    {
+        $posts = factory(Post::class, 2)->create(['user_id' => factory(User::class)->create()->id]);
+
+        $query = User::joinRelationship('posts', 'p')
+            ->fromRaw('users cross join posts')
+            ->joinRelationship('posts', fn ($join) => $join->as('p')->whereColumn('posts.id', '<>', 'p.id'));
+
+        $this->assertEquals($posts->modelKeys(), $query->orderBy('p.id')->pluck('p.id')->all());
+
+        // The callback can't refer to a table that is joined later, so both names are the same table.
+        $query = User::joinRelationship('posts', 'p')
+            ->joinRelationship('postsWithTrashed')
+            ->joinRelationship('posts', fn ($join) => $join->as('p')->whereColumn('posts.id', '<>', 'p.id'));
+
+        $this->assertEmpty($query->pluck('p.id')->all());
+    }
+
+    /** @test */
+    public function test_a_second_callback_applies_to_every_alternative_of_the_join()
+    {
+        $post = factory(Post::class)->create(['title' => 'a', 'slug' => 'a']);
+        $other = factory(Post::class)->create(['title' => 'b', 'slug' => 'b']);
+        $query = fn () => User::whereKey($post->user_id)->joinRelationship('posts', fn ($join) => $join->orWhere('posts.id', $other->id));
+
+        $this->assertCount(2, $query()->get());
+        $this->assertEquals([$other->id], $query()->joinRelationship('posts', fn ($join) => $join->where('posts.title', 'b'))->pluck('posts.id')->all());
+        $this->assertCount(0, $query()->joinRelationship('posts', fn ($join) => $join->where('posts.title', 'c')->orWhere('posts.title', 'd'))->get());
+    }
+
+    /** @test */
+    public function test_a_second_callback_does_not_bypass_the_one_of_many_condition()
+    {
+        $post = factory(Post::class)->create();
+        [$old, $last] = factory(Comment::class, 2)->create(['post_id' => $post->id]);
+
+        $query = Post::joinRelationship('lastComment')->joinRelationship('lastComment', fn ($join) => $join->orWhere('comments.id', $old->id));
+
+        $this->assertCount(0, $query->get());
+        $this->assertEquals([$last->id], Post::joinRelationship('lastComment', 'c')
+            ->joinRelationship('lastComment', fn ($join) => $join->as('c')->whereIn('comments.id', [$old->id, $last->id]))
+            ->pluck('c.id')->all());
+    }
+
+    /** @test */
+    public function test_a_failed_callback_does_not_change_the_query()
+    {
+        $post = factory(Post::class)->state('published')->create();
+        factory(Post::class)->state('unpublished')->create();
+        foreach ([$post, factory(Post::class)->create()] as $related) {
+            factory(Group::class)->create()->posts()->attach($related);
+        }
+        $failing = fn ($join) => $join->where('posts.id', 0)->missingScope();
+        $published = fn ($join) => $join->where('posts.published', true)->where('posts.id', $post->id);
+
+        foreach ([Group::query(), Group::joinRelationship('posts'), User::query(), User::joinRelationship('posts')] as $query) {
+            try {
+                $query->joinRelationship('posts', $failing);
+                $this->fail('The scope should not exist.');
+            } catch (InvalidArgumentException) {
+            }
+
+            $this->assertEquals([$post->id], $query->joinRelationship('posts', $published)->pluck('posts.id')->all());
+        }
+    }
+
+    /** @test */
+    public function test_a_failed_nested_join_does_not_change_the_query()
+    {
+        $comment = factory(Comment::class)->create();
+        $user = $comment->post->user;
+        $failing = ['posts' => fn ($join) => $join->where('posts.id', 0), 'comments' => fn ($join) => $join->missingScope()];
+
+        foreach (['joinRelationship', 'joinNestedRelationship'] as $method) {
+            foreach ([User::query(), User::joinRelationship('posts')] as $query) {
+                try {
+                    $query->{$method}('posts.comments', $failing);
+                    $this->fail('The scope should not exist.');
+                } catch (InvalidArgumentException) {
+                }
+
+                $this->assertEquals([$user->id], $query->joinRelationship('posts.comments')->get()->modelKeys());
+            }
+        }
+    }
+
+    /** @test */
+    public function test_join_nested_relationship_prepares_the_query()
+    {
+        [$other, $user] = factory(User::class, 2)->create();
+        $post = factory(Post::class)->create(['user_id' => $user->id]);
+        factory(Comment::class)->create(['post_id' => $post->id, 'user_id' => $other->id]);
+        $model = new User();
+
+        foreach (['join' => [$user->id], 'leftJoin' => [$other->id, $user->id]] as $joinType => $ids) {
+            $query = $model->newQuery()->joinNestedRelationship('posts.comments', joinType: $joinType);
+
+            $this->assertEquals($ids, $query->orderBy('users.id')->get()->modelKeys());
+        }
+
+        $query = $model->newQuery()->joinNestedRelationship('posts.comments', joinType: 'leftJoin');
+
+        $this->assertEquals([$other->id], $query->whereNull('comments.id')->get()->modelKeys());
+    }
+
+    /** @test */
+    public function test_a_right_join_of_a_one_of_many_relationship_can_be_repeated()
+    {
+        $post = factory(Post::class)->create();
+        [$best] = [factory(Comment::class)->create(['post_id' => $post->id, 'votes' => 5]), factory(Comment::class)->create(['post_id' => $post->id, 'votes' => 1])];
+        $query = Post::rightJoinRelationship('bestComment', 'best')->rightJoinRelationship('bestComment', 'best');
+
+        $this->assertEquals([$best->id], $query->pluck('best.id')->all());
+
+        $query->joinRelationship('bestComment', fn ($join) => $join->as('best')->where('best.votes', '<', 5));
+
+        $this->assertEquals([null], $query->pluck('posts.id')->all());
+    }
+
+    /** @test */
+    public function test_a_second_callback_changes_the_soft_delete_condition()
+    {
+        [$post, $deleted] = factory(Post::class, 2)->create();
+        $deleted->delete();
+        $query = User::joinRelationship('posts', fn ($join) => $join->orWhere('posts.id', 0));
+        $ids = fn ($callback) => $query->clone()->joinRelationship('posts', $callback)->orderBy('posts.id')->pluck('posts.id')->all();
+
+        $this->assertEquals([$deleted->id], $ids(fn ($join) => $join->onlyTrashed()));
+        $this->assertEquals([$post->id, $deleted->id], $ids(fn ($join) => $join->withTrashed()));
+        $this->assertEquals([$post->id], $query->pluck('posts.id')->all());
+    }
+
+    /** @test */
     public function test_callbacks_for_a_relationship_name_and_its_pivot_table()
     {
         $groups = [];

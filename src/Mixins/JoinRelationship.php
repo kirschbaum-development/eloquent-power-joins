@@ -101,29 +101,14 @@ class JoinRelationship
             bool $disableExtraConditions = false,
             ?string $morphable = null,
         ) {
+            if (Str::contains($relationName, '.')) {
+                return $this->joinNestedRelationship($relationName, $callback, $joinType, $useAlias, $disableExtraConditions, $morphable);
+            }
+
             $joinType = JoinsHelper::$joinMethodsMap[$joinType] ?? $joinType;
             $useAlias = is_string($callback) ? false : $useAlias;
-
-            JoinsHelper::ensureModelIsUniqueToQuery($this);
-            JoinsHelper::clearCacheBeforeQuery($this);
-
-            $joinHelper = JoinsHelper::make($this->getModel());
+            $joinHelper = JoinsHelper::prepareQuery($this);
             $callback = $joinHelper->formatJoinCallback($callback);
-
-            if (is_null($this->getSelect())) {
-                $defaultSelect = sprintf('%s.*', JoinsHelper::getMainTableOrAlias($this));
-                $this->getQuery()->beforeQuery(function ($queryBuilder) use ($defaultSelect) {
-                    if (is_null($queryBuilder->columns) || $queryBuilder->columns === ['*']) {
-                        $queryBuilder->columns = [$defaultSelect];
-                    }
-                });
-            }
-
-            if (Str::contains($relationName, '.')) {
-                $this->joinNestedRelationship($relationName, $callback, $joinType, $useAlias, $disableExtraConditions, $morphable);
-
-                return $this;
-            }
 
             $relation = $this->getRelationWithoutConstraintsProxy($relationName);
             $relatedModel = $joinHelper->getRelatedModel($relation, $morphable);
@@ -146,7 +131,7 @@ class JoinRelationship
                 ? "{$aliasString}.{$relatedKey}.{$relationName}"
                 : "{$relatedKey}.{$relationName}";
 
-            $joinHelper->joinRelationshipOnce($this, $relationJoinCache, function () use ($relation, $joinType, $relationCallback, $alias, $useAlias, $relatedModel, $disableExtraConditions, $morphable) {
+            $isNew = $joinHelper->joinRelationshipOnce($this, $relationJoinCache, function () use ($relation, $joinType, $relationCallback, $alias, $useAlias, $relatedModel, $disableExtraConditions, $morphable) {
                 if ($useAlias) {
                     StaticCache::setTableAliasForModel($relatedModel, $alias);
                 }
@@ -165,6 +150,10 @@ class JoinRelationship
                     unset(StaticCache::$powerJoinAliasesCache[$relatedModel]);
                 }
             });
+
+            if (!$isNew) {
+                $joinHelper->applyCallbackToJoinedRelationship($this, $relationJoinCache, $relation, $relatedModel, $relationCallback);
+            }
 
             return $this;
         };
@@ -255,62 +244,69 @@ class JoinRelationship
             bool $disableExtraConditions = false,
             ?string $morphable = null,
         ) {
-            if ($callback && (!is_array($callback) || is_callable($callback))) {
+            if (!is_null($callback) && (!is_array($callback) || is_callable($callback))) {
                 throw new InvalidArgumentException("Joining the nested relationship [{$relationships}] requires an array of callbacks, using the relationship names as keys.");
             }
 
+            $joinType = JoinsHelper::$joinMethodsMap[$joinType] ?? $joinType;
             $relations = explode('.', $relationships);
-            $joinHelper = JoinsHelper::make($this->getModel());
+            $joinHelper = JoinsHelper::prepareQuery($this);
             $callback = $joinHelper->formatJoinCallback($callback);
-            /** @var ?Model */
-            $latestModel = null;
+            $joinHelper->changeJoins($this, function () use ($relations, $joinHelper, $callback, $joinType, $useAlias, $disableExtraConditions, $morphable) {
+                /** @var ?Model */
+                $latestModel = null;
 
-            $part = [];
-            foreach ($relations as $relationName) {
-                $part[] = $relationName;
-                $fullRelationName = join('.', $part);
+                $part = [];
+                foreach ($relations as $relationName) {
+                    $part[] = $relationName;
+                    $fullRelationName = join('.', $part);
 
-                $relation = $this->getRelationWithoutConstraintsProxy($relationName, $latestModel);
-                $relatedModel = $joinHelper->getRelatedModel($relation, $morphable);
-                $relationCallback = $joinHelper->getRelationshipCallback(
-                    $relation,
-                    $relationName,
-                    $relatedModel,
-                    $joinHelper->getNestedCallback($callback, $fullRelationName)
-                );
-                $alias = $joinHelper->getAliasName($useAlias, $relation, $relationName, $relatedModel, $relationCallback);
+                    $relation = $this->getRelationWithoutConstraintsProxy($relationName, $latestModel);
+                    $relatedModel = $joinHelper->getRelatedModel($relation, $morphable);
+                    $relationCallback = $joinHelper->getRelationshipCallback(
+                        $relation,
+                        $relationName,
+                        $relatedModel,
+                        $joinHelper->getNestedCallback($callback, $fullRelationName)
+                    );
+                    $alias = $joinHelper->getAliasName($useAlias, $relation, $relationName, $relatedModel, $relationCallback);
 
-                $aliasString = is_array($alias) ? implode('.', $alias) : $alias;
-                $useAlias = $alias ? true : $useAlias;
+                    $aliasString = is_array($alias) ? implode('.', $alias) : $alias;
+                    $useAlias = $alias ? true : $useAlias;
 
-                $relatedKey = $relation instanceof MorphTo ? $relatedModel::class : $relatedModel->getTable();
+                    $relatedKey = $relation instanceof MorphTo ? $relatedModel::class : $relatedModel->getTable();
 
-                if ($alias) {
-                    $relationJoinCache = $latestModel
-                        ? "{$aliasString}.{$relatedKey}.{$latestModel->getTable()}.{$relationName}"
-                        : "{$aliasString}.{$relatedKey}.{$relationName}";
-                } else {
-                    $relationJoinCache = $latestModel
-                        ? "{$relatedKey}.{$latestModel->getTable()}.{$relationName}"
-                        : "{$relatedKey}.{$relationName}";
+                    if ($alias) {
+                        $relationJoinCache = $latestModel
+                            ? "{$aliasString}.{$relatedKey}.{$latestModel->getTable()}.{$relationName}"
+                            : "{$aliasString}.{$relatedKey}.{$relationName}";
+                    } else {
+                        $relationJoinCache = $latestModel
+                            ? "{$relatedKey}.{$latestModel->getTable()}.{$relationName}"
+                            : "{$relatedKey}.{$relationName}";
+                    }
+
+                    $latestModel = $relatedModel;
+
+                    // The next relationship joins on the related table, which is the last alias.
+                    if ($relatedAlias = is_array($alias) ? end($alias) : $alias) {
+                        StaticCache::setTableAliasForModel($latestModel, $relatedAlias);
+                    }
+
+                    $isNew = $joinHelper->joinRelationshipOnce($this, $relationJoinCache, fn () => $relation->performJoinForEloquentPowerJoins(
+                        $this,
+                        $joinType,
+                        $relationCallback,
+                        $alias,
+                        $disableExtraConditions,
+                        $morphable
+                    ));
+
+                    if (!$isNew) {
+                        $joinHelper->applyCallbackToJoinedRelationship($this, $relationJoinCache, $relation, $relatedModel, $relationCallback);
+                    }
                 }
-
-                $latestModel = $relatedModel;
-
-                // The next relationship joins on the related table, which is the last alias.
-                if ($relatedAlias = is_array($alias) ? end($alias) : $alias) {
-                    StaticCache::setTableAliasForModel($latestModel, $relatedAlias);
-                }
-
-                $joinHelper->joinRelationshipOnce($this, $relationJoinCache, fn () => $relation->performJoinForEloquentPowerJoins(
-                    $this,
-                    $joinType,
-                    $relationCallback,
-                    $alias,
-                    $disableExtraConditions,
-                    $morphable
-                ));
-            }
+            });
 
             StaticCache::clear();
 

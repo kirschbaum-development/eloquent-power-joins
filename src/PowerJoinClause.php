@@ -44,6 +44,11 @@ class PowerJoinClause extends JoinClause
     protected bool $tableIsAmbiguous;
 
     /**
+     * The conditions that already use the alias while a callback runs.
+     */
+    protected array $conditionsWithAlias = [];
+
+    /**
      * Whether the running callback asked for the global scopes, or null without a callback.
      */
     protected ?bool $addGlobalScopes = null;
@@ -57,6 +62,14 @@ class PowerJoinClause extends JoinClause
 
         $this->model = $model;
         $this->tableName = $table;
+        $this->refreshTableAmbiguity($parentQuery);
+    }
+
+    /**
+     * Update whether the query already uses the table name. The query can't have this join or later ones.
+     */
+    public function refreshTableAmbiguity(Builder $parentQuery): void
+    {
         $this->tableIsAmbiguous = $this->queryUsesTable($parentQuery, includeUnclear: true);
     }
 
@@ -68,6 +81,7 @@ class PowerJoinClause extends JoinClause
     public function applyCallback(callable $callback, bool $keepLeadingOr = true): self
     {
         $original = $this->wheres;
+        $this->conditionsWithAlias = $this->alias ? $original : [];
         $this->addGlobalScopes = false;
 
         try {
@@ -75,6 +89,7 @@ class PowerJoinClause extends JoinClause
         } finally {
             $addGlobalScopes = $this->addGlobalScopes;
             $this->addGlobalScopes = null;
+            $this->conditionsWithAlias = [];
         }
 
         $added = array_diff_key($this->wheres, $original);
@@ -110,6 +125,7 @@ class PowerJoinClause extends JoinClause
             $wheres = $this->wheres;
             $this->wheres = [];
             $this->where(fn ($group) => $group->mergeWheres($wheres, []));
+            $this->wheres[0]['hasExistingConditions'] = true;
         }
 
         return $this;
@@ -177,9 +193,13 @@ class PowerJoinClause extends JoinClause
      */
     public function as(string $alias, ?string $joinedTableAlias = null): self
     {
+        // A callback can set the same alias again, and the table can be a subquery that already has it.
+        if ($this->alias !== $alias) {
+            $this->table = sprintf('%s as %s', $this->table, $alias);
+        }
+
         $this->alias = $alias;
         $this->joinedTableAlias = $joinedTableAlias;
-        $this->table = sprintf('%s as %s', $this->table, $alias);
         $this->useTableAliasInConditions();
 
         if ($this->model) {
@@ -240,7 +260,7 @@ class PowerJoinClause extends JoinClause
             return $this;
         }
 
-        foreach ($this->wheres as $index => $where) {
+        foreach (array_diff_key($this->wheres, $this->conditionsWithAlias) as $index => $where) {
             if ($where['type'] === 'Column') {
                 $this->wheres[$index] = $this->useAliasInWhereColumnType($where);
             } elseif (isset($where['column'])) {
@@ -374,12 +394,7 @@ class PowerJoinClause extends JoinClause
             return $this;
         }
 
-        // Preserve the next index so callback predicates stay distinct from existing ones.
-        foreach ($this->wheres as $index => $where) {
-            if ($where['type'] === 'Null' && Str::contains($where['column'], $this->getModel()->getDeletedAtColumn())) {
-                unset($this->wheres[$index]);
-            }
-        }
+        $this->wheres = $this->replaceSoftDeleteConditions($this->wheres, fn () => null);
 
         return $this;
     }
@@ -397,20 +412,39 @@ class PowerJoinClause extends JoinClause
 
         $hasCondition = null;
 
-        $this->wheres = array_map(function ($where) use (&$hasCondition) {
-            if ($where['type'] === 'Null' && Str::contains($where['column'], $this->getModel()->getDeletedAtColumn())) {
-                $where['type'] = 'NotNull';
-                $hasCondition = true;
-            }
+        $this->wheres = $this->replaceSoftDeleteConditions($this->wheres, function ($where) use (&$hasCondition) {
+            $hasCondition = true;
 
-            return $where;
-        }, $this->wheres);
+            return ['type' => 'NotNull'] + $where;
+        });
 
         if (!$hasCondition) {
             $this->whereNotNull($this->getModel()->getQualifiedDeletedAtColumn());
         }
 
         return $this;
+    }
+
+    /**
+     * Replace the soft delete conditions, or remove them when the replacement is null.
+     */
+    private function replaceSoftDeleteConditions(array $wheres, Closure $replace): array
+    {
+        foreach ($wheres as $index => $where) {
+            if ($where['type'] === 'Null' && Str::contains($where['column'], $this->getModel()->getDeletedAtColumn())) {
+                $wheres[$index] = $replace($where);
+            } elseif (isset($where['hasExistingConditions'])) {
+                $wheres[$index]['query'] = $where['query']->clone();
+                $wheres[$index]['query']->wheres = $this->replaceSoftDeleteConditions($where['query']->wheres, $replace);
+            }
+
+            // Preserve the next index so callback predicates stay distinct from existing ones.
+            if (is_null($wheres[$index])) {
+                unset($wheres[$index]);
+            }
+        }
+
+        return $wheres;
     }
 
     public function left(): self

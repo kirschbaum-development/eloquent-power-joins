@@ -367,6 +367,71 @@ class JoinClauseWhereTest extends TestCase
         $this->assertQueryContains('on Categories.parent_id = p.id', $query->toSql());
     }
 
+    public static function callbacksWithLocalScopes(): array
+    {
+        $aOrB = fn ($query) => $query->where('posts.title', 'a')->orWhere('posts.title', 'b');
+
+        return [
+            'an OR before the scope' => [fn ($query) => $aOrB($query)->published()],
+            'an OR in the scope' => [fn ($query) => $query->where('posts.title', 'b')->publishedOrTitled('a')],
+            'an OR on both sides' => [fn ($query) => $aOrB($query)->publishedOrTitled('a')],
+            'an OR after the scope' => [fn ($query) => $query->published()->orWhere('posts.title', 'b')],
+            'a scope that starts with an OR' => [fn ($query) => $query->where('posts.title', 'a')->orTitled('b')->published()],
+            'a scope that calls a scope' => [fn ($query) => $query->publishedB()],
+            'in a closure' => [fn ($query) => $query->where(fn ($query) => $aOrB($query)->published())],
+            'scopes()' => [fn ($query) => $aOrB($query)->scopes(['published', 'publishedOrTitled' => 'a'])],
+        ];
+    }
+
+    /** @test */
+    #[DataProvider('callbacksWithLocalScopes')]
+    public function test_local_scopes_filter_the_same_rows_as_in_the_model(Closure $callback)
+    {
+        $post = new class extends Post {
+            protected $table = 'posts';
+
+            public function scopePublishedOrTitled($query, string $title): void
+            {
+                $query->where('posts.published', true)->orWhere('posts.title', $title);
+            }
+
+            public function scopeOrTitled($query, string $title): void
+            {
+                $query->orWhere('posts.title', $title);
+            }
+
+            public function scopePublishedB($query): void
+            {
+                $query->publishedOrTitled('a')->where('posts.title', 'b');
+            }
+        };
+        User::resolveRelationUsing('scopedPosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
+
+        foreach (['a', 'b', 'c'] as $title) {
+            factory(Post::class)->create(['title' => $title, 'published' => true]);
+            factory(Post::class)->create(['title' => $title, 'published' => false]);
+        }
+
+        $expected = $callback($post->newQuery())->orderBy('posts.id')->pluck('posts.id')->all();
+
+        $this->assertEquals($expected, User::joinRelationship('scopedPosts', $callback)->orderBy('posts.id')->pluck('posts.id')->all());
+        // The alias is also used in the conditions that a scope has already grouped.
+        $this->assertEquals($expected, User::joinRelationship('scopedPosts', fn ($join) => $callback($join)->as('p'))->orderBy('p.id')->pluck('p.id')->all());
+    }
+
+    /** @test */
+    public function test_an_alias_after_a_local_scope_is_used_in_the_grouped_conditions()
+    {
+        // The query has the table twice, so only as() can tell that the first condition is about the joined table.
+        $query = User::crossJoin('posts')->joinRelationship('posts', fn ($join) => $join
+            ->whereColumn('posts.updated_at', '>', 'users.created_at')
+            ->orWhere('posts.title', 'a')
+            ->published()
+            ->as('p'));
+
+        $this->assertQueryContains('and (p.updated_at > users.created_at or p.title = ?) and p.published = ?', $query->toSql());
+    }
+
     /** @test */
     public function test_a_raw_join_in_parentheses_keeps_the_table_name()
     {

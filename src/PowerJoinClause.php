@@ -50,6 +50,11 @@ class PowerJoinClause extends JoinClause
     protected array $conditionsWithAlias = [];
 
     /**
+     * The conditions that were there before the running callback or local scope.
+     */
+    protected array $conditionsBefore = [];
+
+    /**
      * Whether the running callback asked for the global scopes, or null without a callback.
      */
     protected ?bool $addGlobalScopes = null;
@@ -88,6 +93,7 @@ class PowerJoinClause extends JoinClause
     public function applyCallback(callable $callback, bool $keepLeadingOr = true, ?int $joinsBeforeScopes = null): self
     {
         $original = $this->wheres;
+        $this->conditionsBefore = $original;
         $this->conditionsWithAlias = $this->alias ? $original : [];
         $this->addGlobalScopes = false;
 
@@ -96,6 +102,7 @@ class PowerJoinClause extends JoinClause
         } finally {
             $addGlobalScopes = $this->addGlobalScopes;
             $this->addGlobalScopes = null;
+            $this->conditionsBefore = [];
             $this->conditionsWithAlias = [];
         }
 
@@ -140,6 +147,60 @@ class PowerJoinClause extends JoinClause
         }
 
         return $this;
+    }
+
+    /**
+     * Run the given local scopes. In Eloquent, this would group the conditions of the relationship too.
+     */
+    public function scopes(array|string $scopes): self
+    {
+        foreach (Arr::wrap($scopes) as $scope => $parameters) {
+            // A scope without parameters is given by its name only.
+            is_int($scope) ? $this->__call($parameters, []) : $this->__call($scope, Arr::wrap($parameters));
+        }
+
+        return $this;
+    }
+
+    /**
+     * Run a local scope. Like in Eloquent, an OR before or inside the scope stays in its own group.
+     */
+    private function callLocalScope(callable $scope): mixed
+    {
+        $conditionsBefore = $this->conditionsBefore;
+        $this->groupOrConditionsAfter($conditionsBefore);
+        $this->conditionsBefore = $this->wheres;
+
+        try {
+            $result = $scope() ?? $this;
+            $this->groupOrConditionsAfter($this->conditionsBefore);
+        } finally {
+            $this->conditionsBefore = $conditionsBefore;
+        }
+
+        return $result;
+    }
+
+    /**
+     * Put the conditions that were added after the given ones inside parentheses, if they have an OR.
+     */
+    private function groupOrConditionsAfter(array $existing): void
+    {
+        $added = array_diff_key($this->wheres, $existing);
+        $isOr = fn (array $where) => Str::startsWith($where['boolean'], 'or');
+
+        if (collect($added)->skip(1)->contains($isOr)) {
+            $group = $this->newQuery();
+            $group->wheres = $added;
+
+            // The group has the index of its first condition, so it stays distinct from the existing ones.
+            $this->wheres = array_diff_key($this->wheres, $added) + [array_key_first($added) => [
+                'type' => 'Nested',
+                'query' => $group,
+                'boolean' => $isOr(reset($added)) ? 'or' : 'and',
+                'hasExistingConditions' => true,
+            ]];
+        }
     }
 
     /**
@@ -403,6 +464,10 @@ class PowerJoinClause extends JoinClause
                 $this->wheres[$index] = $this->useAliasInWhereColumnType($where);
             } elseif (isset($where['column'])) {
                 $this->wheres[$index]['column'] = $this->replaceTableWithAlias($where['column']);
+            } elseif (isset($where['hasExistingConditions'])) {
+                $this->wheres[$index]['query'] = $where['query']->clone();
+                $this->wheres[$index]['query']->alias = $this->alias;
+                $this->wheres[$index]['query']->useTableAliasInConditions();
             }
         }
 
@@ -687,11 +752,11 @@ class PowerJoinClause extends JoinClause
         if (method_exists($this->getModel(), 'scope'.ucfirst($name))) {
             $scope = 'scope'.ucfirst($name);
 
-            return $this->getModel()->{$scope}($this, ...$arguments);
+            return $this->callLocalScope(fn () => $this->getModel()->{$scope}($this, ...$arguments));
         }
 
         if ($this->hasLaravelScopeAttribute($name) && version_compare(app()->version(), '12.0.0', '>=')) {
-            return $this->getModel()->callNamedScope($name, array_merge([$this], $arguments));
+            return $this->callLocalScope(fn () => $this->getModel()->callNamedScope($name, array_merge([$this], $arguments)));
         }
 
         if (static::hasMacro($name)) {

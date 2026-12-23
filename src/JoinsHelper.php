@@ -40,8 +40,6 @@ class JoinsHelper
     protected function __construct()
     {
         static::$instances ??= new WeakMap();
-        static::$modelQueryDictionary ??= new WeakMap();
-        static::$beforeQueryCallbacks ??= new WeakMap();
 
         $this->joinRelationshipCache = new WeakMap();
     }
@@ -73,6 +71,8 @@ class JoinsHelper
      */
     public static function ensureModelIsUniqueToQuery($query): void
     {
+        static::$modelQueryDictionary ??= new WeakMap();
+
         $originalModel = $query->getModel();
 
         if (
@@ -81,7 +81,8 @@ class JoinsHelper
         ) {
             // If the model is already associated with another query, we need to clone the model.
             // This can happen if a certain query, *before having interacted with the library
-            // `joinRelationship()` method*, was cloned by previous code.
+            // `joinRelationship()` method*, was cloned by previous code. It has none of the joins
+            // of the other query, so the new model starts with an empty cache of joins.
 
             // Preserve the from clause (including any alias) before setModel overwrites it
             $originalFrom = $query->getQuery()->from;
@@ -95,15 +96,6 @@ class JoinsHelper
 
             // Link the query to the new model...
             static::$modelQueryDictionary[$model] = WeakReference::create($query);
-
-            // If there is a `JoinsHelper` with a cache associated with the old model,
-            // we will copy the cache over to the new fresh model clone added to it.
-            $originalJoinsHelper = JoinsHelper::make($originalModel);
-            $joinsHelper = JoinsHelper::make($model);
-
-            foreach ($originalJoinsHelper->joinRelationshipCache[$originalModel] ?? [] as $relation => $value) {
-                $joinsHelper->markRelationshipAsAlreadyJoined($model, $relation);
-            }
         } else {
             static::$modelQueryDictionary[$originalModel] = WeakReference::create($query);
         }
@@ -118,6 +110,7 @@ class JoinsHelper
             // Ensure the model of the cloned query is unique to the query.
             $query->setModel($model = new $originalModel());
             $model->mergeCasts($originalModel->getCasts());
+            static::$modelQueryDictionary[$model] = WeakReference::create($query);
 
             // Restore the original from clause if it was set
             if ($originalFrom) {
@@ -145,6 +138,8 @@ class JoinsHelper
 
     public static function clearCacheBeforeQuery($query): void
     {
+        static::$beforeQueryCallbacks ??= new WeakMap();
+
         $beforeQueryCallback = function () {
             /* @var Builder $this */
             JoinsHelper::make($this->getModel())->clear();

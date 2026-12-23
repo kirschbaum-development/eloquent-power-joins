@@ -36,6 +36,19 @@ class JoinRelationshipAfterCloneTest extends TestCase
     }
 
     /** @test */
+    public function test_clone_before_first_join_does_not_have_the_joins_of_the_original_query()
+    {
+        $query = User::query();
+        $queryClone = $query->clone();
+
+        $query->joinRelationship('posts')->joinRelationship('comments');
+        $sql = $queryClone->joinRelationship('comments')->joinRelationship('posts')->toSql();
+
+        $this->assertQueryContains('inner join "comments" on', $sql);
+        $this->assertQueryContains('inner join "posts" on', $sql);
+    }
+
+    /** @test */
     public function test_join_with_clone_after_first_join()
     {
         $query = User::query();

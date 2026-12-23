@@ -4,6 +4,7 @@ namespace Kirschbaum\PowerJoins\Tests;
 
 use Illuminate\Database\PostgresConnection;
 use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
 use Kirschbaum\PowerJoins\Tests\Models\Address;
 use Kirschbaum\PowerJoins\Tests\Models\Category;
 use Kirschbaum\PowerJoins\Tests\Models\Comment;
@@ -307,5 +308,39 @@ class OrderByTest extends TestCase
         $this->assertEquals([$first->user_id], $user('posts.comments.votes', ['comments' => fn ($join) => $join->where('comments.votes', 1)]));
         $this->assertEquals([$first->user_id, $second->user_id], $user('posts.comments.votes', ['posts' => fn ($join) => $join->as('p')]));
         $this->assertEquals([$first->user_id, $second->user_id], $user('posts.comments.votes', ['posts.comments' => fn ($join) => $join->as('c')]));
+    }
+
+    /** @test */
+    public function test_order_by_only_accepts_a_function_name_as_the_aggregation()
+    {
+        foreach (['COUNT(*), (select title from posts limit 1) as leaked, COUNT', 'COUNT(distinct', "SUM\n", '1'] as $aggregation) {
+            $query = User::query();
+            $sql = $query->toSql();
+
+            try {
+                $query->orderByPowerJoins('posts.id', 'asc', $aggregation);
+                $this->fail("[{$aggregation}] was accepted.");
+            } catch (InvalidArgumentException $exception) {
+                $this->assertStringContainsString('is not supported', $exception->getMessage());
+            }
+
+            $this->assertSame($sql, $query->toSql());
+        }
+
+        $this->assertSame(User::orderByPowerJoins('posts.id')->toSql(), User::orderByPowerJoins('posts.id', 'asc', '')->toSql());
+    }
+
+    /** @test */
+    public function test_order_by_with_a_function_of_a_schema()
+    {
+        $query = User::query()->orderByPowerJoins('posts.id', 'desc', 'pg_catalog.sum');
+
+        $this->assertQueryContains('pg_catalog.sum(posts.id) as posts_id_pg_catalog_sum', $query->toSql());
+
+        if (DB::connection() instanceof PostgresConnection) {
+            [$first, $second] = factory(Post::class, 2)->create();
+
+            $this->assertEquals([$second->user_id, $first->user_id], $query->get()->modelKeys());
+        }
     }
 }

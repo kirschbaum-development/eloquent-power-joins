@@ -321,6 +321,11 @@ class JoinRelationship
     public function orderByPowerJoins(): Closure
     {
         return function (string|array $sort, string $direction = 'asc', ?string $aggregation = null, string $joinType = 'join', $aliases = null) {
+            // The name of the function is added to the query as it is. An empty value means no aggregation.
+            if ($aggregation && !preg_match('/^[a-z_]\w*(\.[a-z_]\w*)?$/iD', $aggregation)) {
+                throw new InvalidArgumentException("The aggregation [{$aggregation}] is not supported. Use the name of a function, such as 'SUM'.");
+            }
+
             if (is_array($sort)) {
                 $relationships = explode('.', $sort[0]);
                 $column = $sort[1];
@@ -350,7 +355,7 @@ class JoinRelationship
                     '%s_%s_%s',
                     $table,
                     $column,
-                    $aggregation
+                    Str::replace('.', '_', $aggregation)
                 );
 
                 // Without quotes PostgreSQL returns the name in lowercase, so only the names that need quotes have them.

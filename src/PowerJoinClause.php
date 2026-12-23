@@ -151,13 +151,38 @@ class PowerJoinClause extends JoinClause
         if ($table instanceof Expression) {
             // Raw SQL already has the table prefix, and the columns get it later.
             $name = $query->getConnection()->getTablePrefix().$name;
-            $table = (string) $table->getValue($query->getGrammar());
-            // The tables inside parentheses are not visible outside of them.
-            $table = preg_replace('/\((?:[^()]++|(?R))*+\)/', ' ', $table) ?? $table;
+            $table = $this->withoutSubqueries((string) $table->getValue($query->getGrammar()));
         }
 
         // A table with an alias can't be used by its own name.
-        return is_string($table) && preg_match('/(?:^|[\s.,"\'`\[])'.preg_quote($name, '/').'["\'`\]]?+(?![\w.-]|\s+as\s)/i', $table) === 1;
+        return is_string($table) && preg_match('/(?:^|[\s.,"\'`\[])'.preg_quote($name, '/').'["\'`\]]?+(?![\w-]|\s*\.|\s+as\s)/i', $table) === 1;
+    }
+
+    /**
+     * Remove the subqueries and the text values of raw SQL. Their tables can't be used outside of them.
+     */
+    private function withoutSubqueries(string $sql): string
+    {
+        $visible = $groups = [];
+
+        foreach (preg_split('/(\'[^\']*+\'|"[^"]*+"|`[^`]*+`|[()])/', $sql, flags: PREG_SPLIT_DELIM_CAPTURE) as $part) {
+            if ($part === '(') {
+                $groups[] = count($visible);
+            } elseif ($part === ')') {
+                $start = array_pop($groups);
+
+                // Parentheses can also group joins, and those tables stay visible.
+                if (!is_null($start) && preg_match('/^(?:select|with|values|table|union|intersect|except|minus)\b/i', $visible[$start] ?? '')) {
+                    while (count($visible) > $start) {
+                        array_pop($visible);
+                    }
+                }
+            } elseif (trim($part) !== '' && !str_starts_with($part, "'")) {
+                $visible[] = trim($part);
+            }
+        }
+
+        return implode(' ', $visible);
     }
 
     protected function useAliasInCallbackCondition(array $where): array

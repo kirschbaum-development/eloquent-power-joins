@@ -1506,7 +1506,7 @@ class JoinRelationshipTest extends TestCase
         factory(Post::class)->create(['user_id' => $user->id]);
 
         // The first query of a model allocates objects that stay in memory. After it,
-        // PHP gives each new query the object ID of the query that was just freed.
+        // PHP can give a new query the object ID of the query that was just freed.
         User::query()->joinRelationship('posts')->get();
         gc_collect_cycles();
 
@@ -1517,6 +1517,23 @@ class JoinRelationshipTest extends TestCase
             $this->assertEquals([$user->id], $query->get()->modelKeys());
             unset($query);
             gc_collect_cycles();
+        }
+    }
+
+    /** @test */
+    public function test_queries_from_the_model_of_another_query_have_their_own_joins()
+    {
+        [$user] = factory(User::class, 2)->create();
+        factory(Comment::class)->create(['post_id' => factory(Post::class)->create(['user_id' => $user->id])->id]);
+
+        $query = User::joinRelationship('posts.comments');
+        $clone = $query->clone();
+
+        foreach ([$query, $clone, $clone->clone()] as $original) {
+            $other = $original->getModel()->newQuery()->joinRelationship('posts.comments');
+
+            $this->assertEquals([$user->id], $other->get()->modelKeys());
+            $this->assertEquals([$user->id], $original->joinRelationship('posts.comments')->get()->modelKeys());
         }
     }
 }

@@ -4,11 +4,11 @@ namespace Kirschbaum\PowerJoins;
 
 use Closure;
 use Illuminate\Contracts\Database\Query\Expression;
-use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Query\Grammars\PostgresGrammar;
 use Illuminate\Database\Query\JoinClause;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
@@ -212,13 +212,45 @@ class PowerJoinClause extends JoinClause
             return $where;
         }
 
-        // Compiled SQL keeps the table name. When that is another table, the whole subquery keeps it too, because the
-        // subquery would compare two different rows.
-        if ($queryHasTable && isset($where['query']) && $this->hasCompiledReference($where['query'])) {
-            return $where;
+        if ($queryHasTable && isset($where['query'])) {
+            $where['query'] = $this->convertUnions($where['query']);
+
+            // Compiled SQL keeps the table name. When that is another table, the whole subquery keeps it too, because
+            // the subquery would compare two different rows.
+            if ($this->hasCompiledReference($where['query'])) {
+                return $where;
+            }
         }
 
         return $this->qualifyCondition($where, unqualified: false, isCallback: true);
+    }
+
+    /**
+     * Convert the Eloquent builders and relationships in all unions of a subquery to query builders.
+     *
+     * Each conversion runs their global scopes, so this is done once, before the subquery is checked and compiled.
+     */
+    private function convertUnions(Builder $query): Builder
+    {
+        $query = $query->clone();
+
+        foreach ($query->unions ?? [] as $index => ['query' => $union]) {
+            $query->unions[$index]['query'] = $this->convertUnions($union instanceof Builder ? $union : $union->toBase());
+        }
+
+        foreach (['wheres', 'havings'] as $conditions) {
+            foreach ($query->{$conditions} ?? [] as $index => $condition) {
+                if (isset($condition['query'])) {
+                    $query->{$conditions}[$index]['query'] = $this->convertUnions($condition['query']);
+                }
+            }
+        }
+
+        foreach ($query->joins ?? [] as $index => $join) {
+            $query->joins[$index] = $this->convertUnions($join);
+        }
+
+        return $query;
     }
 
     /**
@@ -242,6 +274,8 @@ class PowerJoinClause extends JoinClause
         return $this->partHasCompiledReference([
             $query instanceof JoinClause ? $query->table : $query->from,
             $query->joins,
+            // Other databases ignore the columns of distinct().
+            $query->getGrammar() instanceof PostgresGrammar ? $query->distinct : null,
             $query->columns,
             $query->wheres,
             $query->groups,
@@ -252,8 +286,8 @@ class PowerJoinClause extends JoinClause
 
     private function partHasCompiledReference(mixed $part, Builder $query): bool
     {
-        if ($part instanceof Builder || $part instanceof EloquentBuilder) {
-            return $this->hasCompiledReference($part instanceof Builder ? $part : $part->toBase());
+        if ($part instanceof Builder) {
+            return $this->hasCompiledReference($part);
         }
 
         $sql = match (true) {
@@ -446,13 +480,16 @@ class PowerJoinClause extends JoinClause
 
     private function useAliasInQuery(Builder $query, bool $isCallback): void
     {
-        // The columns of a subquery without a table belong to the table of the subquery.
+        // Leave unqualified columns alone, they can belong to the subquery.
         foreach (['wheres', 'havings'] as $conditions) {
             $query->{$conditions} = $this->qualifyConditions($query->{$conditions}, unqualified: false, isCallback: $isCallback);
         }
 
-        foreach (['columns', 'groups'] as $columns) {
-            $query->{$columns} = is_null($query->{$columns}) ? null : array_map($this->replaceTableWithAlias(...), $query->{$columns});
+        // PostgreSQL compiles the columns of distinct() to DISTINCT ON.
+        foreach (['distinct', 'columns', 'groups'] as $columns) {
+            if (is_array($query->{$columns})) {
+                $query->{$columns} = array_map($this->replaceTableWithAlias(...), $query->{$columns});
+            }
         }
 
         foreach ($query->orders ?? [] as $index => $order) {

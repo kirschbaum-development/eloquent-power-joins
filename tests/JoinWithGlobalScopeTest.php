@@ -140,6 +140,12 @@ class JoinWithGlobalScopeTest extends TestCase
             'derived table' => [fn ($query) => $query->whereExists(
                 fn ($query) => $query->fromSub(DB::table('posts')->selectRaw('max(id) as id'), 'latest')->whereColumn('latest.id', 'posts.id')
             )],
+            'distinct on' => [fn ($query) => $query->whereNotExists(
+                fn ($query) => $query->from('comments')->distinct('posts.id')->orderBy('posts.id')->whereColumn('comments.post_id', 'posts.id')
+            )],
+            'distinct columns that are not compiled' => [fn ($query) => $query->whereNotExists(
+                fn ($query) => $query->from('comments')->distinct(DB::raw('posts.id'))->whereColumn('comments.post_id', 'posts.id')
+            )],
         ];
     }
 
@@ -147,6 +153,12 @@ class JoinWithGlobalScopeTest extends TestCase
     #[DataProvider('scopesWithSubqueries')]
     public function test_global_scopes_with_subqueries_filter_the_same_rows_as_in_the_model(Closure $scope)
     {
+        $unsupported = DB::getDriverName() === 'pgsql' ? 'distinct columns that are not compiled' : 'distinct on';
+
+        if ($this->dataName() === $unsupported) {
+            $this->markTestSkipped('Only PostgreSQL compiles the columns of distinct().');
+        }
+
         $post = new class extends Post {
             protected $table = 'posts';
         };
@@ -172,6 +184,12 @@ class JoinWithGlobalScopeTest extends TestCase
     public static function scopesWithCompiledSubqueries(): array
     {
         $authors = fn ($query) => $query->from('users')->select('users.id')->whereColumn('users.id', 'posts.user_id');
+        $union = fn ($query) => $query->select('comments.id')->where('comments.user_id', User::min('id'))->unionAll(
+            User::find(User::max('id'))->comments()->select('comments.id')->whereIn(
+                'comments.post_id',
+                fn ($query) => $query->from('posts as other')->select('other.id')->whereColumn('other.id', 'posts.id')
+            )
+        );
 
         return [
             'whereIn()' => [fn ($query) => $query->whereIn('comments.user_id', $authors)],
@@ -179,6 +197,10 @@ class JoinWithGlobalScopeTest extends TestCase
             'joinSub()' => [fn ($query) => $query->joinSub($authors(DB::query()), 'authors', 'authors.id', '=', 'comments.user_id')],
             'raw condition' => [fn ($query) => $query->whereRaw('comments.user_id = posts.user_id')],
             'lateral join' => [fn ($query) => $query->joinLateral($authors(DB::query()), 'authors')->whereColumn('comments.user_id', 'authors.id')],
+            'union with a relationship' => [$union],
+            'nested union with a relationship' => [fn ($query) => $query->whereExists(
+                fn ($query) => $union($query->from('comments')->whereColumn('comments.post_id', 'posts.id'))
+            )],
         ];
     }
 
@@ -206,6 +228,45 @@ class JoinWithGlobalScopeTest extends TestCase
 
         $this->assertEmpty($post->newQuery()->pluck('id'));
         $this->assertEmpty($query->pluck('p.id'));
+    }
+
+    public static function subqueriesWithUnions(): array
+    {
+        return [
+            'with the alias' => [fn ($query, $union) => $query->from('comments')->unionAll($union)],
+            'with the table name' => [fn ($query, $union) => $query->from('comments')->whereRaw('comments.post_id = posts.id')->unionAll($union)],
+            'nested' => [fn ($query, $union) => $query->from('comments')->whereRaw('comments.post_id = posts.id')->whereExists(
+                fn ($query) => $query->from('comments')->unionAll($union)
+            )],
+        ];
+    }
+
+    /** @test */
+    #[DataProvider('subqueriesWithUnions')]
+    public function test_a_relationship_in_a_union_applies_its_global_scopes_once(Closure $subquery)
+    {
+        $calls = 0;
+        $comment = new class extends Comment {
+            protected $table = 'comments';
+        };
+        $comment::addGlobalScope('counted', function () use (&$calls) {
+            ++$calls;
+        });
+        $post = new class extends Post {
+            protected $table = 'posts';
+        };
+        $post::addGlobalScope('commented', function ($query) use ($comment, $subquery, &$calls) {
+            $comments = (new User())->forceFill(['id' => 1])->hasMany($comment::class, 'user_id');
+            $query->whereExists(fn ($query) => $subquery($query, $comments));
+
+            // Laravel applies the scopes to get the bindings of the union.
+            $calls = 0;
+        });
+        User::resolveRelationUsing('scopedPosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
+
+        User::crossJoin('posts')->joinRelationship('scopedPosts', fn ($join) => $join->as('p')->withGlobalScopes())->get();
+
+        $this->assertSame(1, $calls);
     }
 
     /** @test */

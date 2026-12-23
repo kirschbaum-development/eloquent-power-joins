@@ -87,6 +87,7 @@ class PowerJoinClause extends JoinClause
     public function applyCallback(callable $callback, bool $keepLeadingOr = true, bool $isGlobalScope = false): self
     {
         $original = $this->wheres;
+        $joinCount = count($this->joins ?? []);
         $this->conditionsWithAlias = $this->alias ? $original : [];
         $this->addGlobalScopes = false;
 
@@ -101,9 +102,12 @@ class PowerJoinClause extends JoinClause
         $added = array_diff_key($this->wheres, $original);
 
         if ($this->alias) {
-            // The callback can join the table again.
-            $tableIsAmbiguous = $this->tableIsAmbiguous || $this->joinsUseTable($this, $this->tableName, includeUnclear: true);
-            $added = array_map(fn (array $where) => $this->useAliasInCallbackCondition($where, $tableIsAmbiguous, $isGlobalScope), $added);
+            // The callback can join the table again. A global scope is written for the model, so there the table name
+            // means the joined table, unless the scope itself joins another table with that name.
+            $tableIsAmbiguous = $isGlobalScope
+                ? $this->joinsUseTable(array_slice($this->joins ?? [], $joinCount), $this->tableName, includeUnclear: false)
+                : $this->tableIsAmbiguous || $this->joinsUseTable($this->joins ?? [], $this->tableName, includeUnclear: true);
+            $added = array_map(fn (array $where) => $this->useAliasInCallbackCondition($where, $tableIsAmbiguous), $added);
             $this->wheres = array_replace($this->wheres, $added);
         }
 
@@ -144,7 +148,7 @@ class PowerJoinClause extends JoinClause
      */
     private function queryUsesTable(Builder $query, string $name, bool $includeUnclear): bool
     {
-        if ($this->joinsUseTable($query, $name, $includeUnclear)) {
+        if ($this->joinsUseTable($query->joins ?? [], $name, $includeUnclear)) {
             return true;
         }
 
@@ -153,9 +157,12 @@ class PowerJoinClause extends JoinClause
 
         if ($table instanceof Expression) {
             // Raw SQL already has the table prefix, and can quote the schema and the table separately.
-            $rawName = preg_quote($query->getConnection()->getTablePrefix().$nameWithoutSchema, '/');
+            $prefix = $query->getConnection()->getTablePrefix();
+            $pattern = $includeUnclear
+                ? '/(?<!\w)'.preg_quote($prefix.$nameWithoutSchema, '/').'(?!\w)/i'
+                : '/\sas\s+["`\[]?'.preg_quote($prefix.$name, '/').'["`\]]?\s*$/i';
 
-            return $includeUnclear && preg_match("/(?<!\\w){$rawName}(?!\\w)/i", (string) $table->getValue($query->getGrammar()));
+            return (bool) preg_match($pattern, (string) $table->getValue($query->getGrammar()));
         }
 
         // A table with an alias can't be used by its own name.
@@ -163,9 +170,9 @@ class PowerJoinClause extends JoinClause
             || ($includeUnclear && preg_match('/(?:^|\s)'.preg_quote($nameWithoutSchema, '/').'\s*$/i', (string) $table));
     }
 
-    private function joinsUseTable(Builder $query, string $name, bool $includeUnclear): bool
+    private function joinsUseTable(array $joins, string $name, bool $includeUnclear): bool
     {
-        foreach ($query->joins ?? [] as $join) {
+        foreach ($joins as $join) {
             if ($this->queryUsesTable($join, $name, $includeUnclear)) {
                 return true;
             }
@@ -174,41 +181,24 @@ class PowerJoinClause extends JoinClause
         return false;
     }
 
-    protected function useAliasInCallbackCondition(array $where, bool $tableIsAmbiguous, bool $isGlobalScope): array
+    protected function useAliasInCallbackCondition(array $where, bool $tableIsAmbiguous): array
     {
         if ($where['type'] === 'Nested') {
             $where['query'] = $where['query']->clone();
             $where['query']->wheres = array_map(
-                fn (array $condition) => $this->useAliasInCallbackCondition($condition, $tableIsAmbiguous, $isGlobalScope),
+                fn (array $condition) => $this->useAliasInCallbackCondition($condition, $tableIsAmbiguous),
                 $where['query']->wheres
             );
 
             return $where;
         }
 
-        // Comparisons and subqueries can refer to the other table with the same name. In a global scope the name means
-        // the joined table, unless the condition also uses the alias to tell the two tables apart.
-        if ($tableIsAmbiguous
-            && ($where['type'] === 'Column' || isset($where['query']))
-            && (!$isGlobalScope || $this->comparesAlias($where))
-        ) {
+        // Comparisons and subqueries can refer to the other table with the same name.
+        if ($tableIsAmbiguous && ($where['type'] === 'Column' || isset($where['query']))) {
             return $where;
         }
 
         return $this->qualifyCondition($where, unqualified: false, isCallback: true);
-    }
-
-    /**
-     * Whether the condition, or one inside it, compares a column of the alias with another column.
-     */
-    private function comparesAlias(array $where): bool
-    {
-        if ($where['type'] === 'Column') {
-            return collect([$where['first'], $where['second']])
-                ->contains(fn (mixed $column) => is_string($column) && Str::startsWith($column, "{$this->alias}."));
-        }
-
-        return isset($where['query']) && collect($where['query']->wheres)->contains($this->comparesAlias(...));
     }
 
     /**
@@ -217,7 +207,7 @@ class PowerJoinClause extends JoinClause
     private function subqueryHasOwnTable(Builder $query, bool $includeUnclear): bool
     {
         return $this->queryUsesTable($query, $this->tableName, $includeUnclear)
-            || ($this->alias && $this->queryUsesTable($query, $this->alias, $includeUnclear));
+            || ($this->alias && $this->queryUsesTable($query, $this->alias, includeUnclear: false));
     }
 
     /**
@@ -307,8 +297,9 @@ class PowerJoinClause extends JoinClause
     /**
      * Qualify the columns of a condition by the alias or the table of the joined model, raw SQL is kept as it is.
      *
-     * When the raw tables of a subquery have the table name, it is not clear which table a column belongs to. Then
-     * the conditions of a relationship use the alias, and the conditions of a callback keep the name they were given.
+     * When the raw tables of a subquery have the table name, but not as their alias, it is not clear which table a
+     * column belongs to. Then the conditions of a relationship use the alias, and the conditions of a callback keep
+     * the name they were given.
      */
     public function qualifyCondition(array $where, bool $unqualified = true, bool $isCallback = false): array
     {

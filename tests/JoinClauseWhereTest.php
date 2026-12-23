@@ -277,6 +277,26 @@ class JoinClauseWhereTest extends TestCase
     }
 
     /** @test */
+    public function test_a_relationship_keeps_the_table_name_when_it_is_the_alias_of_its_raw_subquery()
+    {
+        User::resolveRelationUsing('ratedPosts', fn (User $user) => $user->hasMany(Post::class)->whereExists(
+            fn ($query) => $query->fromSub(Comment::query(), 'posts')->where('posts.votes', 5)
+        ));
+
+        $this->assertQueryContains('as posts where posts.votes = ?', User::joinRelationship('ratedPosts', 'p')->toSql());
+
+        // With a schema, the alias of the subquery is another name.
+        $model = new class extends Post {
+            protected $table = 'blog.posts';
+        };
+        User::resolveRelationUsing('blogPosts', fn (User $user) => $user->hasMany($model::class, 'user_id')->whereExists(
+            fn ($query) => $query->fromSub(Comment::query(), 'posts')->whereColumn('posts.post_id', 'blog.posts.id')
+        ));
+
+        $this->assertQueryContains('as posts where posts.post_id = p.id', User::joinRelationship('blogPosts', 'p')->toSql());
+    }
+
+    /** @test */
     public function test_a_subquery_can_write_a_table_with_a_schema_in_another_way()
     {
         $model = new class extends Post {
@@ -312,12 +332,28 @@ class JoinClauseWhereTest extends TestCase
     /** @test */
     public function test_a_subquery_with_its_own_table_with_the_alias_of_the_join_keeps_its_names()
     {
-        // With "p.user_id = p.user_id" the condition would match every post.
+        // Comparing p.user_id with itself would make NOT EXISTS reject every post.
         $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereNotExists(
             fn ($query) => $query->from('posts as p')->whereColumn('p.user_id', 'posts.user_id')
         ));
 
         $this->assertQueryContains('from posts as p where p.user_id = posts.user_id', $query->toSql());
+
+        $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereNotExists(
+            fn ($query) => $query->fromSub(Post::select('user_id'), 'p')->whereColumn('p.user_id', 'posts.user_id')
+        ));
+
+        $this->assertQueryContains('as p where p.user_id = posts.user_id', $query->toSql());
+    }
+
+    /** @test */
+    public function test_a_subquery_that_only_selects_a_column_with_the_alias_of_the_join_uses_the_alias()
+    {
+        $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists(
+            fn ($query) => $query->fromSub(Comment::select('post_id', 'votes as p'), 'c')->whereColumn('c.post_id', 'posts.id')
+        ));
+
+        $this->assertQueryContains('as c where c.post_id = p.id', $query->toSql());
     }
 
     /** @test */

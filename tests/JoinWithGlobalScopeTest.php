@@ -95,48 +95,44 @@ class JoinWithGlobalScopeTest extends TestCase
             {
                 static::addGlobalScope('edited', fn ($query) => $query->whereColumn('posts.updated_at', '>', 'posts.created_at'));
                 static::addGlobalScope('commented', fn ($query) => $query->whereExists(
-                    fn ($query) => $query->from('comments')->whereColumn('comments.post_id', 'posts.id')
+                    fn ($subquery) => $subquery->from('comments')
+                        ->whereColumn('comments.post_id', $query->qualifyColumn('id'))
+                        ->where('posts.published', true)
                 ));
             }
         };
         User::resolveRelationUsing('scopedPosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
 
         $author = factory(User::class)->create();
-        [$matching, $notEdited, $notCommented] = factory(Post::class, 3)->create(['user_id' => $author->id, 'created_at' => '2024-01-01', 'updated_at' => '2024-01-02']);
+        [$matching, $notEdited, $notPublished, $notCommented] = factory(Post::class, 4)->create([
+            'user_id' => $author->id, 'published' => true, 'created_at' => '2024-01-01', 'updated_at' => '2024-01-02',
+        ]);
         Post::whereKey($notEdited->id)->toBase()->update(['updated_at' => '2024-01-01']);
-        factory(Comment::class)->create(['post_id' => $matching->id]);
-        factory(Comment::class)->create(['post_id' => $notEdited->id]);
+        Post::whereKey($notPublished->id)->toBase()->update(['published' => false]);
+        foreach ([$matching, $notEdited, $notPublished] as $post) {
+            factory(Comment::class)->create(['post_id' => $post->id]);
+        }
 
         $this->assertEquals([$matching->id], $prepare(User::query())->joinRelationship('scopedPosts', $callback)->distinct()->pluck('p.id')->all());
     }
 
-    public static function scopesThatTellTheTablesApart(): array
-    {
-        return [
-            'comparison with the alias' => [
-                fn ($query) => $query->whereColumn('posts.id', '<', $query->qualifyColumn('id')),
-            ],
-            'comparison with the alias in a subquery' => [
-                fn ($query) => $query->whereExists(
-                    fn ($subquery) => $subquery->from('users as authors')->whereColumn('posts.id', '<', $query->qualifyColumn('id'))
-                ),
-            ],
-        ];
-    }
-
     /** @test */
-    #[DataProvider('scopesThatTellTheTablesApart')]
-    public function test_global_scopes_can_compare_the_joined_table_with_the_other_one(Closure $scope)
+    public function test_a_global_scope_can_join_another_table_with_the_table_name()
     {
         $post = new class extends Post {
             protected $table = 'posts';
         };
-        $post::addGlobalScope('later', $scope);
+        $post::addGlobalScope('later', function ($query) {
+            $other = $query->qualifyColumn('id') === 'posts.id' ? 'other' : 'posts';
+
+            $query->join("posts as {$other}", "{$other}.user_id", '=', $query->qualifyColumn('user_id'))
+                ->whereColumn("{$other}.id", '<', $query->qualifyColumn('id'));
+        });
         User::resolveRelationUsing('scopedPosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
 
         [, $later] = factory(Post::class, 2)->create(['user_id' => factory(User::class)->create()->id]);
 
-        $query = User::crossJoin('posts')->joinRelationship('scopedPosts', fn ($join) => $join->as('p')->withGlobalScopes());
+        $query = User::joinRelationship('scopedPosts', fn ($join) => $join->as('p')->withGlobalScopes());
 
         $this->assertEquals([$later->id], $query->distinct()->pluck('p.id')->all());
     }

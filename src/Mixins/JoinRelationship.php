@@ -321,7 +321,7 @@ class JoinRelationship
     public function orderByPowerJoins(): Closure
     {
         return function (string|array $sort, string $direction = 'asc', ?string $aggregation = null, string $joinType = 'join', $aliases = null) {
-            // The name of the function is added to the query as it is.
+            // The name of the function is added to the query as it is. An empty value means no aggregation.
             if ($aggregation && !preg_match('/^[a-z_]\w*(\.[a-z_]\w*)?$/iD', $aggregation)) {
                 throw new InvalidArgumentException("The aggregation [{$aggregation}] is not supported. Use the name of a function, such as 'SUM'.");
             }

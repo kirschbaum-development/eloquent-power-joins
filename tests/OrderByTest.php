@@ -326,6 +326,8 @@ class OrderByTest extends TestCase
 
             $this->assertSame($sql, $query->toSql());
         }
+
+        $this->assertSame(User::orderByPowerJoins('posts.id')->toSql(), User::orderByPowerJoins('posts.id', 'asc', '')->toSql());
     }
 
     /** @test */

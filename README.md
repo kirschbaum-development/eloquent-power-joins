@@ -39,7 +39,7 @@ User::orderByPowerJoins('profile.city');
 Post::orderByPowerJoinsCount('comments.id', 'desc');
 ```
 
-For another aggregation, give `orderByPowerJoins()` the name of the function: `Post::orderByPowerJoins('comments.votes', 'desc', 'STDDEV')`. It can include a schema (`my_schema.my_function`), and only letters, digits and underscores are allowed. Anything else, such as an SQL expression, throws an `InvalidArgumentException`.
+For another aggregation, give `orderByPowerJoins()` the name of the function: `Post::orderByPowerJoins('comments.votes', 'desc', 'STDDEV')`. It can include a schema (`my_schema.my_function`). A name starts with a letter or underscore and has only letters, digits and underscores. An empty value means no aggregation. Anything else, such as an SQL expression, throws an `InvalidArgumentException`.
 
 `joinRelationship()` keeps filters defined on the relationship, including `whereIn()`, grouped conditions and `whereHas()`. For joins through another table, qualify intermediate columns (for example, `posts.published`) to put intermediate-only filters on the first join. Leave raw SQL out of aliased multi-table filters: Power Joins does not rewrite table names inside SQL strings.
 

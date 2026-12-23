@@ -53,7 +53,7 @@ User::joinRelationship('posts.comments', [
 
 An `orWhere()` after the first condition of a callback stays inside parentheses, so it never bypasses the relationship or the scopes of `withGlobalScopes()`. If the callback starts with `orWhere()` or `orOn()`, its conditions are an alternative to the relationship, as in `whereHas()`.
 
-When the join has an alias, you can keep using the table name in the callback, except in raw SQL. If the table is joined to itself, the table name in a column comparison or a subquery means the parent table.
+When the join has an alias, you can keep using the table name in the callback, except in raw SQL and inside the subquery of a `whereIn()`. If the table is joined to itself, the table name in a column comparison or a subquery means the parent table.
 
 Joins use the alias of the main table, also when it comes from `fromSub()` or from a raw table or subquery with `as`:
 

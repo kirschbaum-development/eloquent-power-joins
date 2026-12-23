@@ -144,7 +144,14 @@ class PowerJoinClause extends JoinClause
         if ($table instanceof Expression) {
             // Raw SQL already has the table prefix, and the columns get it later.
             $name = $query->getConnection()->getTablePrefix().$name;
-            $table = $this->withoutSubqueries((string) $table->getValue($query->getGrammar()));
+            $table = (string) $table->getValue($query->getGrammar());
+
+            // Large SQL is slow to split, and most of it doesn't have the name.
+            if (stripos($table, $name) === false) {
+                return false;
+            }
+
+            $table = $this->withoutSubqueries($table);
         }
 
         // A table with an alias can't be used by its own name.
@@ -152,7 +159,7 @@ class PowerJoinClause extends JoinClause
     }
 
     /**
-     * Remove the subqueries and the text values of raw SQL. Their tables can't be used outside of them.
+     * Remove the parts of raw SQL that don't name a table of the outer query: subqueries and text values.
      */
     private function withoutSubqueries(string $sql): string
     {
@@ -170,7 +177,12 @@ class PowerJoinClause extends JoinClause
                         array_pop($visible);
                     }
                 }
-            } elseif (trim($part) !== '' && !str_starts_with($part, "'")) {
+            } elseif (str_starts_with($part, "'")) {
+                // SQLite also accepts single quotes around the name of a table or an alias.
+                if (!$visible || preg_match('/(?:^|\s)(?:as|join)$/i', substr(end($visible), -5))) {
+                    $visible[] = $part;
+                }
+            } elseif (trim($part) !== '') {
                 $visible[] = trim($part);
             }
         }

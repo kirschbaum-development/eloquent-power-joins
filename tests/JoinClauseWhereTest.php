@@ -243,6 +243,25 @@ class JoinClauseWhereTest extends TestCase
     }
 
     /** @test */
+    public function test_a_raw_subquery_can_have_single_quotes_around_its_table_or_alias()
+    {
+        if (DB::getDriverName() !== 'sqlite') {
+            $this->markTestSkipped('Only SQLite accepts single quotes around names.');
+        }
+
+        [$post, $other] = factory(Post::class, 2)->create();
+        factory(Comment::class)->create(['post_id' => $post->id]);
+
+        foreach (["'posts'", "comments as 'posts'", "users join 'posts' on users.name <> 'x'"] as $table) {
+            $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists(
+                fn ($query) => $query->fromRaw($table)->where('posts.id', 1)
+            ));
+
+            $this->assertEquals([$post->id, $other->id], $query->orderBy('p.id')->pluck('p.id')->all());
+        }
+    }
+
+    /** @test */
     public function test_a_subquery_can_write_its_alias_in_another_case()
     {
         $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists(

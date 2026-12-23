@@ -4,7 +4,6 @@ namespace Kirschbaum\PowerJoins;
 
 use Closure;
 use Illuminate\Contracts\Database\Query\Expression;
-use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
@@ -152,25 +151,25 @@ class PowerJoinClause extends JoinClause
 
     /**
      * Run the given local scopes. In Eloquent, this would group the conditions of the relationship too.
+     *
+     * As in Eloquent, the result is an Eloquent builder, because the next scope can require one.
      */
     public function scopes(array|string $scopes): mixed
     {
-        $result = $this;
-
         if (!$this->getModel()) {
-            return $result;
+            return $this;
         }
+
+        $builder = $this->getModel()->newEloquentBuilder($this)->setModel($this->getModel());
 
         foreach (Arr::wrap($scopes) as $scope => $parameters) {
             // A scope without parameters is given by its name only.
             [$scope, $parameters] = is_int($scope) ? [$parameters, []] : [$scope, Arr::wrap($parameters)];
 
-            // The scopes can require an Eloquent builder.
-            $builder = $this->getModel()->newEloquentBuilder($this)->setModel($this->getModel());
-            $result = $this->callLocalScope(fn () => $this->getModel()->callNamedScope($scope, [$builder, ...$parameters]));
+            $builder = $this->callLocalScope(fn () => $this->getModel()->callNamedScope($scope, [$builder, ...$parameters]) ?? $builder);
         }
 
-        return $result instanceof EloquentBuilder ? $this : $result;
+        return $builder;
     }
 
     /**
@@ -191,6 +190,7 @@ class PowerJoinClause extends JoinClause
         if ($added = array_diff_key($this->wheres, $existing)) {
             $existing = array_intersect_key($this->wheres, $existing);
 
+            // The keys are kept, so an outer scope still knows its own conditions.
             $this->wheres = array_intersect_key($existing, $conditionsBefore)
                 + $this->groupIfOr(array_diff_key($existing, $conditionsBefore))
                 + $this->groupIfOr($added);

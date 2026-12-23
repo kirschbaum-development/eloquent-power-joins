@@ -383,6 +383,14 @@ class JoinClauseWhereTest extends TestCase
             'in a closure' => [fn ($query) => $query->where(fn ($query) => $aOrB($query)->published())],
             'scopes()' => [fn ($query) => $aOrB($query)->scopes(['published', 'titled' => 'b'])],
             'a scope that adds nothing' => [fn ($query) => $aOrB($query)->titled(null)->where('posts.published', true)],
+            'a scope after one that fails' => [function ($query) use ($aOrB) {
+                try {
+                    $aOrB($query)->failing();
+                } catch (RuntimeException) {
+                }
+
+                return $query->published();
+            }],
             'a scope that fails' => [function ($query) use ($aOrB) {
                 try {
                     $aOrB($query)->failing();
@@ -457,9 +465,10 @@ class JoinClauseWhereTest extends TestCase
             ->where('posts.title', 'a')
             ->orWhere('posts.published', true)
             ->scopes(['typed' => 'b'])
+            ->typed('c')
             ->as('p'));
 
-        $this->assertQueryContains('and (p.title = ? or p.published = ?) and p.title = ?', $query->toSql());
+        $this->assertQueryContains('and (p.title = ? or p.published = ?) and p.title = ? and p.title = ?', $query->toSql());
     }
 
     /** @test */

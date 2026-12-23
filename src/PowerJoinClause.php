@@ -123,28 +123,23 @@ class PowerJoinClause extends JoinClause
      */
     private function queryUsesTable(Builder $query, bool $includeUnclear): bool
     {
-        $name = preg_quote($this->tableName, '/');
+        $table = $query instanceof JoinClause ? $query->table : $query->from;
         $nameWithoutSchema = Str::afterLast($this->tableName, '.');
 
-        foreach ([$query->from, ...array_column($query->joins ?? [], 'table')] as $table) {
-            if ($table instanceof Expression) {
-                // Raw SQL already has the table prefix, and can quote the schema and the table separately.
-                $rawName = preg_quote($query->getConnection()->getTablePrefix().$nameWithoutSchema, '/');
-                $usesTable = $includeUnclear && preg_match("/(?<!\\w){$rawName}(?!\\w)/i", (string) $table->getValue($query->getGrammar()));
-            } else {
-                // A table with an alias can't be used by its own name.
-                $usesTable = is_string($table) && (
-                    preg_match("/(?:^|[\\s.]){$name}\\s*$/i", $table)
-                    || ($includeUnclear && preg_match('/(?:^|\s)'.preg_quote($nameWithoutSchema, '/').'\s*$/i', $table))
-                );
-            }
-
-            if ($usesTable) {
-                return true;
-            }
+        if ($table instanceof Expression) {
+            // Raw SQL already has the table prefix, and can quote the schema and the table separately.
+            $rawName = preg_quote($query->getConnection()->getTablePrefix().$nameWithoutSchema, '/');
+            $usesTable = $includeUnclear && preg_match("/(?<!\\w){$rawName}(?!\\w)/i", (string) $table->getValue($query->getGrammar()));
+        } else {
+            // A table with an alias can't be used by its own name.
+            $usesTable = is_string($table) && (
+                preg_match('/(?:^|[\s.])'.preg_quote($this->tableName, '/').'\s*$/i', $table)
+                || ($includeUnclear && preg_match('/(?:^|\s)'.preg_quote($nameWithoutSchema, '/').'\s*$/i', $table))
+            );
         }
 
-        return false;
+        // A join can have its own joins.
+        return $usesTable || collect($query->joins)->contains(fn (JoinClause $join) => $this->queryUsesTable($join, $includeUnclear));
     }
 
     protected function useAliasInCallbackCondition(array $where): array

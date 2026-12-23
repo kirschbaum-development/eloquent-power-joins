@@ -512,8 +512,9 @@ class PowerJoinHasTest extends TestCase
         $this->assertCount(1, User::whereHas('posts', $joinComments, '=', 2)->get());
         $this->assertCount(1, User::powerJoinWhereHas('posts', $joinComments, '=', 2)->get());
 
-        // The user commented on two posts, but no comment has two posts.
+        // The three comments are on two posts. powerJoinHas() counts the three rows, and has() checks each comment on its own.
         $this->assertCount(0, User::has('comments.post', '=', 2)->get());
         $this->assertCount(0, User::powerJoinHas('comments.post', '=', 2)->get());
+        $this->assertCount(1, User::powerJoinHas('comments.post', '=', 3)->get());
     }
 }

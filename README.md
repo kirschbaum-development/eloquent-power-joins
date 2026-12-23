@@ -99,11 +99,11 @@ User::powerJoinHas('posts')->powerJoinHas('comments', '>=', 1, 'or');
 Other joins can repeat the related rows. For direct relationships, such as `hasMany`, `powerJoinHas()` still counts each related row once:
 
 ```php
-// Users with at least two posts, no matter how many comments they have
+// Users with at least two posts and a comment. More comments don't increase the number of posts.
 User::powerJoinHas('posts', '>=', 2)->powerJoinHas('comments');
 ```
 
-Many-to-many, through and nested relationships, and callbacks that add a join, count every joined row. Other joins can make these counts too high, so use `has()` for the other relationship, as in `User::powerJoinHas('groups', '>=', 2)->has('comments')`. The rows are right with `>= 1` and `< 1`, but the selected count column (`posts_count`) can be too high.
+Many-to-many, through and nested relationships, and callbacks that add a join, count every joined row. Other joins can make these counts too high, so use `has()` for the other relationship, as in `User::powerJoinHas('groups', '>=', 2)->has('comments')`. With `>= 1` and `< 1` the rows are right for every relationship, but the selected count column (`posts_count`) can be too high, also for direct relationships.
 
 In a nested relationship, `powerJoinHas()` adds up the rows of all the parents. `User::powerJoinHas('posts.comments', '>=', 2)` returns users whose posts have two comments together, while `has()` needs one post with two comments.
 

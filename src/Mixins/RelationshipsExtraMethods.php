@@ -574,8 +574,8 @@ class RelationshipsExtraMethods
             $key = $builder->getQuery()->getGrammar()->wrap(($join->alias ?? $join->tableName).'.'.($join->onlyPivot ? $this->getRelatedPivotKeyName() : $model->getKeyName()));
 
             // Other joins repeat the related rows, so they are counted with distinct. An existence check doesn't need that,
-            // and is faster without it. The other cases can join a related row several times themselves, and has() counts
-            // each time: through a pivot or intermediate table, or with a join in the callback.
+            // and is faster without it. A pivot table, an intermediate table or a join in the callback can repeat a related
+            // row too, and has() counts each of those. A nested relationship counts the rows of all the parents.
             $isExistenceCheck = in_array($operator, ['>=', '<'], true) && $count === 1;
             $canRepeatRows = $isNested || $this instanceof BelongsToMany || $this instanceof HasOneOrManyThrough || !empty($join->joins);
             $countSql = sprintf($isExistenceCheck || $canRepeatRows ? 'count(%s)' : 'count(distinct %s)', $key);

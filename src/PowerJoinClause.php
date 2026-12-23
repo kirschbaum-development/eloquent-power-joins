@@ -212,11 +212,45 @@ class PowerJoinClause extends JoinClause
             return $where;
         }
 
-        $qualified = $this->qualifyCondition($where, unqualified: false, isCallback: true);
+        if ($queryHasTable && isset($where['query'])) {
+            $where['query'] = $this->convertUnions($where['query']);
 
-        // Compiled SQL keeps the table name. When that is another table, the whole subquery keeps it too, because the
-        // subquery would compare two different rows. In the qualified subquery, all unions are query builders.
-        return $queryHasTable && isset($where['query']) && $this->hasCompiledReference($qualified['query']) ? $where : $qualified;
+            // Compiled SQL keeps the table name. When that is another table, the whole subquery keeps it too, because
+            // the subquery would compare two different rows.
+            if ($this->hasCompiledReference($where['query'])) {
+                return $where;
+            }
+        }
+
+        return $this->qualifyCondition($where, unqualified: false, isCallback: true);
+    }
+
+    /**
+     * Convert the Eloquent builders and relationships in all unions of a subquery to query builders.
+     *
+     * Each conversion runs their global scopes, so this is done once, before the subquery is checked and compiled.
+     */
+    private function convertUnions(Builder $query): Builder
+    {
+        $query = $query->clone();
+
+        foreach ($query->unions ?? [] as $index => ['query' => $union]) {
+            $query->unions[$index]['query'] = $this->convertUnions($union instanceof Builder ? $union : $union->toBase());
+        }
+
+        foreach (['wheres', 'havings'] as $conditions) {
+            foreach ($query->{$conditions} ?? [] as $index => $condition) {
+                if (isset($condition['query'])) {
+                    $query->{$conditions}[$index]['query'] = $this->convertUnions($condition['query']);
+                }
+            }
+        }
+
+        foreach ($query->joins ?? [] as $index => $join) {
+            $query->joins[$index] = $this->convertUnions($join);
+        }
+
+        return $query;
     }
 
     /**

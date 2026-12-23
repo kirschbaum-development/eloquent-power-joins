@@ -153,7 +153,9 @@ class JoinWithGlobalScopeTest extends TestCase
     #[DataProvider('scopesWithSubqueries')]
     public function test_global_scopes_with_subqueries_filter_the_same_rows_as_in_the_model(Closure $scope)
     {
-        if ($this->dataName() === (DB::getDriverName() === 'pgsql' ? 'distinct columns that are not compiled' : 'distinct on')) {
+        $unsupported = DB::getDriverName() === 'pgsql' ? 'distinct columns that are not compiled' : 'distinct on';
+
+        if ($this->dataName() === $unsupported) {
             $this->markTestSkipped('Only PostgreSQL compiles the columns of distinct().');
         }
 
@@ -224,8 +226,20 @@ class JoinWithGlobalScopeTest extends TestCase
         $this->assertEmpty($query->pluck('p.id'));
     }
 
+    public static function subqueriesWithUnions(): array
+    {
+        return [
+            'with the alias' => [fn ($query, $union) => $query->from('comments')->unionAll($union)],
+            'with the table name' => [fn ($query, $union) => $query->from('comments')->whereRaw('comments.post_id = posts.id')->unionAll($union)],
+            'nested' => [fn ($query, $union) => $query->from('comments')->whereRaw('comments.post_id = posts.id')->whereExists(
+                fn ($query) => $query->from('comments')->unionAll($union)
+            )],
+        ];
+    }
+
     /** @test */
-    public function test_a_relationship_in_a_union_applies_its_global_scopes_once()
+    #[DataProvider('subqueriesWithUnions')]
+    public function test_a_relationship_in_a_union_applies_its_global_scopes_once(Closure $subquery)
     {
         $calls = 0;
         $comment = new class extends Comment {
@@ -237,16 +251,16 @@ class JoinWithGlobalScopeTest extends TestCase
         $post = new class extends Post {
             protected $table = 'posts';
         };
-        $post::addGlobalScope('commented', function ($query) use ($comment, &$calls) {
+        $post::addGlobalScope('commented', function ($query) use ($comment, $subquery, &$calls) {
             $comments = (new User())->forceFill(['id' => 1])->hasMany($comment::class, 'user_id');
-            $query->whereExists(fn ($query) => $query->from('comments')->unionAll($comments));
+            $query->whereExists(fn ($query) => $subquery($query, $comments));
 
             // Laravel applies the scopes to get the bindings of the union.
             $calls = 0;
         });
         User::resolveRelationUsing('scopedPosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
 
-        User::crossJoin('posts')->joinRelationship('scopedPosts', fn ($join) => $join->as('p')->withGlobalScopes());
+        User::crossJoin('posts')->joinRelationship('scopedPosts', fn ($join) => $join->as('p')->withGlobalScopes())->get();
 
         $this->assertSame(1, $calls);
     }

@@ -466,4 +466,25 @@ class PowerJoinHasTest extends TestCase
             'boolean, powerJoinDoesntHave' => [fn ($query) => $query->powerJoinDoesntHave('comments', 'or 1 = 1 or'), 'The boolean [or 1 = 1 or] is not supported.'],
         ];
     }
+
+    /** @test */
+    public function test_other_joins_do_not_change_the_count()
+    {
+        [$onePost, $twoPosts] = factory(User::class, 2)->create();
+        $post = factory(Post::class)->create(['user_id' => $onePost->id]);
+        factory(Post::class, 2)->create(['user_id' => $twoPosts->id]);
+        foreach ([$onePost, $twoPosts] as $user) {
+            factory(Comment::class, 3)->create(['user_id' => $user->id, 'post_id' => $post->id]);
+        }
+        $ids = fn ($query) => $query->orderBy('users.id')->pluck('users.id')->all();
+
+        foreach ([['>=', 2], ['=', 1], ['<', 2], ['>', 1], ['>=', 1], ['<', 1]] as [$operator, $count]) {
+            $expected = $ids(User::has('posts', $operator, $count)->has('comments'));
+
+            $this->assertEquals($expected, $ids(User::powerJoinHas('posts', $operator, $count)->powerJoinHas('comments')), "{$operator} {$count}");
+            $this->assertEquals($expected, $ids(User::joinRelationship('comments')->powerJoinHas('posts', $operator, $count)), "{$operator} {$count}, after a join");
+        }
+
+        $this->assertEquals(2, User::powerJoinHas('posts', '>=', 2)->powerJoinHas('comments')->sole()->posts_count);
+    }
 }

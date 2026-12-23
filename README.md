@@ -96,6 +96,8 @@ User::powerJoinHas('posts')->powerJoinHas('comments', '>=', 1, 'or');
 
 `powerJoinHas()` and `powerJoinWhereHas()` accept the operators of Laravel's query builder, and the boolean of `powerJoinHas()` and `powerJoinDoesntHave()` can be `'and'`, `'or'`, `'and not'` or `'or not'`. Other values throw an `InvalidArgumentException`.
 
+Other joins in the query don't change the result of `powerJoinHas('posts', '>=', 2)`. Many-to-many relationships are the exception: there, combine a count other than `>= 1` or `< 1` with `has()` instead of another join. The `posts_count` column that `powerJoinHas()` selects is only exact in combined queries when you compare with such a count.
+
 ## Documentation
 
 You'll find the full documentation on [our documentation site](https://docs.kirschbaumdevelopment.com/projects/eloquent-power-joins/).

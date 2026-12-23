@@ -572,9 +572,14 @@ class RelationshipsExtraMethods
             $model = JoinsHelper::make($builder->getModel())->getRelatedModel($this, $morphable);
             $key = $builder->getQuery()->getGrammar()->wrap(($join->alias ?? $join->tableName).'.'.($join->onlyPivot ? $this->getRelatedPivotKeyName() : $model->getKeyName()));
 
+            // Other joins repeat the related rows. That doesn't matter for an existence check, which is faster without
+            // distinct. In a many to many relationship, has() counts a related row once for each pivot row.
+            $isExistenceCheck = in_array($operator, ['>=', '<'], true) && $count === 1;
+            $countSql = sprintf($isExistenceCheck || $this instanceof BelongsToMany ? 'count(%s)' : 'count(distinct %s)', $key);
+
             $builder
-                ->selectRaw(sprintf('count(%s) as %s_count', $key, Str::replace('.', '_', $model->getTable())))
-                ->havingRaw(sprintf('count(%s) %s %d', $key, $operator, $count), [], $boolean);
+                ->selectRaw(sprintf('%s as %s_count', $countSql, Str::replace('.', '_', $model->getTable())))
+                ->havingRaw(sprintf('%s %s %d', $countSql, $operator, $count), [], $boolean);
         };
     }
 

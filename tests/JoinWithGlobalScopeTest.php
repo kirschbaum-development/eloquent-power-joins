@@ -99,17 +99,7 @@ class JoinWithGlobalScopeTest extends TestCase
                 ));
             }
         };
-        $user = new class extends User {
-            public static string $postClass;
-
-            protected $table = 'users';
-
-            public function posts(): HasMany
-            {
-                return $this->hasMany(static::$postClass, 'user_id');
-            }
-        };
-        $user::$postClass = $post::class;
+        User::resolveRelationUsing('scopedPosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
 
         $author = factory(User::class)->create();
         [$matching, $notEdited, $notCommented] = factory(Post::class, 3)->create(['user_id' => $author->id, 'created_at' => '2024-01-01', 'updated_at' => '2024-01-02']);
@@ -117,6 +107,37 @@ class JoinWithGlobalScopeTest extends TestCase
         factory(Comment::class)->create(['post_id' => $matching->id]);
         factory(Comment::class)->create(['post_id' => $notEdited->id]);
 
-        $this->assertEquals([$matching->id], $prepare($user->query())->joinRelationship('posts', $callback)->distinct()->pluck('p.id')->all());
+        $this->assertEquals([$matching->id], $prepare(User::query())->joinRelationship('scopedPosts', $callback)->distinct()->pluck('p.id')->all());
+    }
+
+    public static function scopesThatTellTheTablesApart(): array
+    {
+        return [
+            'comparison with the alias' => [
+                fn ($query) => $query->whereColumn('posts.id', '<', $query->qualifyColumn('id')),
+            ],
+            'comparison with the alias in a subquery' => [
+                fn ($query) => $query->whereExists(
+                    fn ($subquery) => $subquery->from('users as authors')->whereColumn('posts.id', '<', $query->qualifyColumn('id'))
+                ),
+            ],
+        ];
+    }
+
+    /** @test */
+    #[DataProvider('scopesThatTellTheTablesApart')]
+    public function test_global_scopes_can_compare_the_joined_table_with_the_other_one(Closure $scope)
+    {
+        $post = new class extends Post {
+            protected $table = 'posts';
+        };
+        $post::addGlobalScope('later', $scope);
+        User::resolveRelationUsing('scopedPosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
+
+        [, $later] = factory(Post::class, 2)->create(['user_id' => factory(User::class)->create()->id]);
+
+        $query = User::crossJoin('posts')->joinRelationship('scopedPosts', fn ($join) => $join->as('p')->withGlobalScopes());
+
+        $this->assertEquals([$later->id], $query->distinct()->pluck('p.id')->all());
     }
 }

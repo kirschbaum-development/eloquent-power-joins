@@ -310,6 +310,17 @@ class JoinClauseWhereTest extends TestCase
     }
 
     /** @test */
+    public function test_a_subquery_with_its_own_table_with_the_alias_of_the_join_keeps_its_names()
+    {
+        // With "p.user_id = p.user_id" the condition would match every post.
+        $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereNotExists(
+            fn ($query) => $query->from('posts as p')->whereColumn('p.user_id', 'posts.user_id')
+        ));
+
+        $this->assertQueryContains('from posts as p where p.user_id = posts.user_id', $query->toSql());
+    }
+
+    /** @test */
     public function test_a_table_with_a_similar_name_does_not_keep_the_table_name_in_the_callback()
     {
         [$post, $other] = factory(Post::class, 2)->create(['user_id' => factory(User::class)->create()->id]);

@@ -185,8 +185,9 @@ class PowerJoinClause extends JoinClause
                     }
                 }
             } elseif (str_starts_with($part, "'")) {
-                // SQLite also accepts single quotes around the name of a table or an alias.
-                if (!$visible || preg_match('/(?:^|\s)(?:as|join)$/i', substr(end($visible), -5))) {
+                // SQLite also accepts single quotes around names, so only a text after an operator is surely a value.
+                // Taking a value for a name fails with an SQL error, but the opposite can return the wrong rows.
+                if (!$visible || !preg_match('/(?:[=<>~|+*\/%-]|\b(?:i?like|in|between|and|or|then|else))$/i', substr(end($visible), -8))) {
                     $visible[] = $part;
                 }
             } elseif (trim($part) !== '') {

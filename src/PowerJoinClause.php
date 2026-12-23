@@ -189,11 +189,13 @@ class PowerJoinClause extends JoinClause
 
         if ($added = array_diff_key($this->wheres, $existing)) {
             $existing = array_intersect_key($this->wheres, $existing);
+            // Like in Eloquent, withTrashed() and onlyTrashed() don't change the conditions of a scope.
+            $added = array_map(fn (array $where) => ['isFromScope' => true] + $where, $added);
 
             // The keys are kept, so an outer scope still knows its own conditions.
             $this->wheres = array_intersect_key($existing, $conditionsBefore)
                 + $this->groupIfOr(array_diff_key($existing, $conditionsBefore))
-                + $this->groupIfOr($added, isScope: true);
+                + $this->groupIfOr($added);
         }
 
         return $result;
@@ -201,10 +203,8 @@ class PowerJoinClause extends JoinClause
 
     /**
      * Put the conditions inside parentheses, if there is an OR after the first one.
-     *
-     * @param bool $isScope Whether these are the conditions of a local scope, which withTrashed() and onlyTrashed() don't change
      */
-    private function groupIfOr(array $wheres, bool $isScope = false): array
+    private function groupIfOr(array $wheres): array
     {
         $first = array_key_first($wheres);
 
@@ -219,7 +219,6 @@ class PowerJoinClause extends JoinClause
                     'query' => $group,
                     'boolean' => Str::startsWith($wheres[$first]['boolean'], 'or') ? 'or' : 'and',
                     'isImplicitGroup' => true,
-                    'isScope' => $isScope,
                 ]];
             }
         }
@@ -729,9 +728,13 @@ class PowerJoinClause extends JoinClause
     private function replaceSoftDeleteConditions(array $wheres, Closure $replace): array
     {
         foreach ($wheres as $index => $where) {
+            if (isset($where['isFromScope'])) {
+                continue;
+            }
+
             if ($where['type'] === 'Null' && Str::contains($where['column'], $this->getModel()->getDeletedAtColumn())) {
                 $wheres[$index] = $replace($where);
-            } elseif (isset($where['isImplicitGroup']) && !($where['isScope'] ?? false)) {
+            } elseif (isset($where['isImplicitGroup'])) {
                 $wheres[$index]['query'] = $where['query']->clone();
                 $wheres[$index]['query']->wheres = $this->replaceSoftDeleteConditions($where['query']->wheres, $replace);
 

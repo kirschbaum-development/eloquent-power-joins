@@ -481,24 +481,44 @@ class JoinClauseWhereTest extends TestCase
             {
                 $query->whereNull('posts.deleted_at')->orWhere('posts.published', true);
             }
+
+            public function scopeActive($query): void
+            {
+                $query->whereNull('posts.deleted_at');
+            }
+
+            public function scopeOrActive($query): void
+            {
+                $query->orWhereNull('posts.deleted_at');
+            }
+
+            public function scopeWithId($query): void
+            {
+                $query->where('posts.id', '>', 0);
+            }
         };
         User::resolveRelationUsing('visiblePosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
 
-        foreach ([null, now()] as $deletedAt) {
-            factory(Post::class)->create(['published' => true, 'deleted_at' => $deletedAt]);
-            factory(Post::class)->create(['published' => false, 'deleted_at' => $deletedAt]);
+        foreach (['a' => null, 'b' => now()] as $title => $deletedAt) {
+            factory(Post::class)->create(['title' => $title, 'published' => true, 'deleted_at' => $deletedAt]);
+            factory(Post::class)->create(['title' => $title, 'published' => false, 'deleted_at' => $deletedAt]);
         }
 
         foreach ([
+            fn ($query) => $query->active()->withTrashed(),
             fn ($query) => $query->visible()->withTrashed(),
             fn ($query) => $query->visible()->onlyTrashed(),
             fn ($query) => $query->scopes('visible')->withTrashed(),
             fn ($query) => $query->scopes('visible')->onlyTrashed(),
-            fn ($query) => $query->where('posts.id', '>', 0)->orWhere('posts.id', 0)->visible()->published()->withTrashed(),
-        ] as $callback) {
+            fn ($query) => $query->where('posts.title', 'b')->where('posts.published', true)->orActive()->withTrashed(),
+            fn ($query) => $query->where('posts.title', 'b')->where('posts.published', true)->scopes('orActive')->withTrashed(),
+            fn ($query) => $query->where('posts.title', 'b')->where('posts.published', true)->scopes('orActive')->onlyTrashed(),
+            // The conditions of the first scope are inside the group of the conditions before the second one.
+            fn ($query) => $query->visible()->orWhere('posts.id', 0)->withId()->withTrashed(),
+        ] as $index => $callback) {
             $expected = $callback($post->newQuery())->orderBy('posts.id')->pluck('posts.id')->all();
 
-            $this->assertEquals($expected, User::joinRelationship('visiblePosts', $callback)->orderBy('posts.id')->pluck('posts.id')->all());
+            $this->assertEquals($expected, User::joinRelationship('visiblePosts', $callback)->orderBy('posts.id')->pluck('posts.id')->all(), "Callback {$index}");
         }
     }
 

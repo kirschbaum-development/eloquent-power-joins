@@ -184,6 +184,12 @@ class JoinWithGlobalScopeTest extends TestCase
     public static function scopesWithCompiledSubqueries(): array
     {
         $authors = fn ($query) => $query->from('users')->select('users.id')->whereColumn('users.id', 'posts.user_id');
+        $union = fn ($query) => $query->select('comments.id')->where('comments.user_id', User::min('id'))->unionAll(
+            User::find(User::max('id'))->comments()->select('comments.id')->whereIn(
+                'comments.post_id',
+                fn ($query) => $query->from('posts as other')->select('other.id')->whereColumn('other.id', 'posts.id')
+            )
+        );
 
         return [
             'whereIn()' => [fn ($query) => $query->whereIn('comments.user_id', $authors)],
@@ -191,11 +197,9 @@ class JoinWithGlobalScopeTest extends TestCase
             'joinSub()' => [fn ($query) => $query->joinSub($authors(DB::query()), 'authors', 'authors.id', '=', 'comments.user_id')],
             'raw condition' => [fn ($query) => $query->whereRaw('comments.user_id = posts.user_id')],
             'lateral join' => [fn ($query) => $query->joinLateral($authors(DB::query()), 'authors')->whereColumn('comments.user_id', 'authors.id')],
-            'union with a relationship' => [fn ($query) => $query->select('comments.id')->where('comments.user_id', User::min('id'))->unionAll(
-                User::find(User::max('id'))->comments()->select('comments.id')->whereIn(
-                    'comments.post_id',
-                    fn ($query) => $query->from('posts as other')->select('other.id')->whereColumn('other.id', 'posts.id')
-                )
+            'union with a relationship' => [$union],
+            'nested union with a relationship' => [fn ($query) => $query->whereExists(
+                fn ($query) => $union($query->from('comments')->whereColumn('comments.post_id', 'posts.id'))
             )],
         ];
     }

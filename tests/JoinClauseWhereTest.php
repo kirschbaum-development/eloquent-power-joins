@@ -202,18 +202,38 @@ class JoinClauseWhereTest extends TestCase
         $this->assertCount(1, User::powerJoinWhereHas('posts', fn ($join) => $condition($join, $post)->as('p'))->get());
     }
 
+    public static function subqueriesWithTheTableName(): array
+    {
+        return [
+            'join' => [fn ($query) => $query->from('comments')->join('posts', 'posts.id', '=', 'comments.post_id')->where('posts.published', true)],
+            'alias' => [fn ($query) => $query->from('comments as posts')->where('posts.votes', 5)],
+            'alias of a join' => [fn ($query) => $query->from('users')->join('comments as posts', 'posts.user_id', '=', 'users.id')->where('posts.votes', 5)],
+        ];
+    }
+
     /** @test */
-    public function test_a_subquery_with_its_own_join_of_the_table_does_not_use_the_alias()
+    #[DataProvider('subqueriesWithTheTableName')]
+    public function test_a_subquery_with_its_own_table_of_the_same_name_does_not_use_the_alias(Closure $subquery)
     {
         $post = factory(Post::class)->states('published')->create();
         $other = factory(Post::class)->states('unpublished')->create();
-        factory(Comment::class)->create(['post_id' => $post->id]);
+        factory(Comment::class)->create(['post_id' => $post->id, 'votes' => 5]);
 
-        $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists(
-            fn ($query) => $query->from('comments')->join('posts', 'posts.id', '=', 'comments.post_id')->where('posts.published', true)
-        ));
+        $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists($subquery));
 
-        $this->assertEquals([$post->id, $other->id], $query->orderBy('p.id')->pluck('p.id')->all());
+        $this->assertEquals([$post->id, $other->id], $query->whereKey([$post->user_id, $other->user_id])->orderBy('p.id')->pluck('p.id')->all());
+    }
+
+    /** @test */
+    public function test_a_table_with_a_similar_name_does_not_keep_the_table_name_in_the_callback()
+    {
+        [$post, $other] = factory(Post::class, 2)->create(['user_id' => factory(User::class)->create()->id]);
+        factory(Comment::class)->create(['post_id' => $post->id, 'user_id' => $post->user_id]);
+
+        $query = User::join(DB::raw('comments as recent_posts'), 'recent_posts.user_id', '=', 'users.id')
+            ->joinRelationship('posts', fn ($join) => $join->as('p')->whereColumn('recent_posts.post_id', 'posts.id'));
+
+        $this->assertEquals([$post->id], $query->pluck('p.id')->all());
     }
 
     /** @test */

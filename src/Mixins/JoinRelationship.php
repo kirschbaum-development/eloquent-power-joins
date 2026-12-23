@@ -121,7 +121,7 @@ class JoinRelationship
             }
 
             if (Str::contains($relationName, '.')) {
-                $this->joinNestedRelationship($relationName, $callback, $joinType, $useAlias, $disableExtraConditions, $morphable);
+                $joinHelper->changeJoins($this, fn () => $this->joinNestedRelationship($relationName, $callback, $joinType, $useAlias, $disableExtraConditions, $morphable));
 
                 return $this;
             }

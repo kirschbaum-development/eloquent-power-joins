@@ -1296,10 +1296,6 @@ class JoinRelationshipTest extends TestCase
             'relationship name' => [User::class, 'posts', ['posts' => $published]],
             'relationship name different from the table' => [User::class, 'postsWithTrashed', ['postsWithTrashed' => $published]],
             'many to many relationship name' => [Group::class, 'recentPosts', ['recentPosts' => $published]],
-            'many to many relationship name and pivot table' => [Group::class, 'recentPosts', [
-                'recentPosts' => fn ($join) => $join->where('posts.id', '>', 0),
-                'post_groups' => fn ($join) => $join->where('post_groups.assigned_at', '>', now()->subHour()),
-            ]],
             'table name different from the relationship' => [User::class, 'postsWithTrashed', ['posts' => $published]],
             'grouped by relationship' => [Group::class, 'posts', ['posts' => ['posts' => $published]]],
             'full nested path' => [User::class, 'posts.comments', ['posts.comments' => fn ($join) => $join->where('comments.approved', true)]],
@@ -1314,7 +1310,7 @@ class JoinRelationshipTest extends TestCase
         foreach ([true, false] as $matches) {
             $post = factory(Post::class)->create(['published' => $matches]);
             factory(Comment::class)->create(['post_id' => $post->id, 'approved' => $matches]);
-            factory(Group::class)->create()->posts()->attach($post, ['assigned_at' => $matches ? now() : now()->subDay()]);
+            factory(Group::class)->create()->posts()->attach($post, ['assigned_at' => now()]);
         }
 
         $this->assertCount(1, $model::joinRelationship($relationship, $callback)->get());
@@ -1426,6 +1422,38 @@ class JoinRelationshipTest extends TestCase
     }
 
     /** @test */
+    public function test_a_failed_nested_join_does_not_change_the_query()
+    {
+        $comment = factory(Comment::class)->create();
+        $user = $comment->post->user;
+        $failing = ['posts' => fn ($join) => $join->where('posts.id', 0), 'comments' => fn ($join) => $join->missingScope()];
+
+        foreach ([User::query(), User::joinRelationship('posts')] as $query) {
+            try {
+                $query->joinRelationship('posts.comments', $failing);
+                $this->fail('The scope should not exist.');
+            } catch (InvalidArgumentException) {
+            }
+
+            $this->assertEquals([$user->id], $query->joinRelationship('posts.comments')->get()->modelKeys());
+        }
+    }
+
+    /** @test */
+    public function test_a_right_join_of_a_one_of_many_relationship_can_be_repeated()
+    {
+        $post = factory(Post::class)->create();
+        [$best] = [factory(Comment::class)->create(['post_id' => $post->id, 'votes' => 5]), factory(Comment::class)->create(['post_id' => $post->id, 'votes' => 1])];
+        $query = Post::rightJoinRelationship('bestComment', 'best')->rightJoinRelationship('bestComment', 'best');
+
+        $this->assertEquals([$best->id], $query->pluck('best.id')->all());
+
+        $query->joinRelationship('bestComment', fn ($join) => $join->as('best')->where('best.votes', '<', 5));
+
+        $this->assertEquals([null], $query->pluck('posts.id')->all());
+    }
+
+    /** @test */
     public function test_a_second_callback_changes_the_soft_delete_condition()
     {
         [$post, $deleted] = factory(Post::class, 2)->create();
@@ -1436,5 +1464,22 @@ class JoinRelationshipTest extends TestCase
         $this->assertEquals([$deleted->id], $ids(fn ($join) => $join->onlyTrashed()));
         $this->assertEquals([$post->id, $deleted->id], $ids(fn ($join) => $join->withTrashed()));
         $this->assertEquals([$post->id], $query->pluck('posts.id')->all());
+    }
+
+    /** @test */
+    public function test_callbacks_for_a_relationship_name_and_its_pivot_table()
+    {
+        $groups = [];
+        foreach ([[true, now()], [true, now()->subDay()], [false, now()]] as [$published, $assignedAt]) {
+            $groups[] = $group = factory(Group::class)->create();
+            $group->posts()->attach(factory(Post::class)->create(['published' => $published]), ['assigned_at' => $assignedAt]);
+        }
+        $callback = [
+            'recentPosts' => fn ($join) => $join->where('posts.published', true),
+            'post_groups' => fn ($join) => $join->where('post_groups.assigned_at', '>', now()->subHour()),
+        ];
+
+        $this->assertEquals([$groups[0]->id], Group::joinRelationship('recentPosts', $callback)->get()->modelKeys());
+        $this->assertEquals([$groups[0]->id], Group::powerJoinWhereHas('recentPosts', $callback)->get()->modelKeys());
     }
 }

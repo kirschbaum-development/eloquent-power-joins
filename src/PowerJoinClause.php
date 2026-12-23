@@ -118,21 +118,37 @@ class PowerJoinClause extends JoinClause
     }
 
     /**
-     * Whether the table name means a table of the query. Raw SQL ends with the name or the alias of its table.
+     * Whether the table name means a table of the query.
      */
     private function queryUsesTable(Builder $query): bool
     {
-        foreach ([$query->from, ...array_column($query->joins ?? [], 'table')] as $table) {
-            if ($table === $this->tableName) {
-                return true;
-            }
+        if ($this->isNamedAsTable($query->from, $query)) {
+            return true;
+        }
 
-            if ($table instanceof Expression && Str::endsWith(rtrim((string) $table->getValue($query->getGrammar()), " \n\"'`]"), $this->tableName)) {
+        foreach ($query->joins ?? [] as $join) {
+            if ($this->isNamedAsTable($join->table, $query)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /**
+     * Whether the name or the alias at the end of a table expression is the name of the joined table.
+     */
+    private function isNamedAsTable(mixed $table, Builder $query): bool
+    {
+        $name = $this->tableName;
+
+        if ($table instanceof Expression) {
+            // Raw SQL already has the table prefix, and the columns get it later.
+            $name = $query->getConnection()->getTablePrefix().$name;
+            $table = (string) $table->getValue($query->getGrammar());
+        }
+
+        return is_string($table) && preg_match('/(?:^|[\s.,"\'`\[])'.preg_quote($name, '/').'["\'`\]]?\s*$/', $table) === 1;
     }
 
     protected function useAliasInCallbackCondition(array $where): array
@@ -157,9 +173,13 @@ class PowerJoinClause extends JoinClause
      */
     public function as(string $alias, ?string $joinedTableAlias = null): self
     {
+        // A callback can set the same alias again, and the table can be a subquery that already has it.
+        if ($this->alias !== $alias) {
+            $this->table = sprintf('%s as %s', $this->table, $alias);
+        }
+
         $this->alias = $alias;
         $this->joinedTableAlias = $joinedTableAlias;
-        $this->table = sprintf('%s as %s', $this->table, $alias);
         $this->useTableAliasInConditions();
 
         if ($this->model) {

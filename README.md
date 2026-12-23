@@ -96,7 +96,16 @@ User::powerJoinHas('posts')->powerJoinHas('comments', '>=', 1, 'or');
 
 `powerJoinHas()` and `powerJoinWhereHas()` accept the operators of Laravel's query builder, and the boolean of `powerJoinHas()` and `powerJoinDoesntHave()` can be `'and'`, `'or'`, `'and not'` or `'or not'`. Other values throw an `InvalidArgumentException`.
 
-Other joins in the query don't change the result of `powerJoinHas('posts', '>=', 2)`. Many-to-many relationships are the exception: there, combine a count other than `>= 1` or `< 1` with `has()` instead of another join. The `posts_count` column that `powerJoinHas()` selects is only exact in combined queries when you compare with such a count.
+Other joins can repeat the related rows. For direct relationships, such as `hasMany`, `powerJoinHas()` still counts each related row once:
+
+```php
+// Users with at least two posts, no matter how many comments they have
+User::powerJoinHas('posts', '>=', 2)->powerJoinHas('comments');
+```
+
+Many-to-many, through and nested relationships, and callbacks that add a join, count every joined row. Other joins can make these counts too high, so use `has()` for the other relationship, as in `User::powerJoinHas('groups', '>=', 2)->has('comments')`. The rows are right with `>= 1` and `< 1`, but the selected count column (`posts_count`) can be too high.
+
+In a nested relationship, `powerJoinHas()` adds up the rows of all the parents. `User::powerJoinHas('posts.comments', '>=', 2)` returns users whose posts have two comments together, while `has()` needs one post with two comments.
 
 ## Documentation
 

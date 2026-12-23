@@ -556,7 +556,7 @@ class JoinRelationship
                 }
 
                 if (count($relations) === ($index + 1)) {
-                    $relation->performHavingForEloquentPowerJoins($this, $operator, $count, $morphable, $boolean);
+                    $relation->performHavingForEloquentPowerJoins($this, $operator, $count, $morphable, $boolean, isNested: true);
                 }
 
                 // The related table is joined last, and its model knows the alias from the callback.

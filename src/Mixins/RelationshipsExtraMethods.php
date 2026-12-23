@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\Eloquent\Relations\HasOneOrManyThrough;
 use Illuminate\Database\Eloquent\Relations\HasOneThrough;
 use Illuminate\Database\Eloquent\Relations\MorphOneOrMany;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
@@ -560,7 +561,7 @@ class RelationshipsExtraMethods
      */
     public function performHavingForEloquentPowerJoins()
     {
-        return function ($builder, $operator, $count, ?string $morphable = null, string $boolean = 'and') {
+        return function ($builder, $operator, $count, ?string $morphable = null, string $boolean = 'and', bool $isNested = false) {
             JoinsHelper::ensureValidComparison($builder, $operator, $boolean);
 
             if (is_null($builder->getSelect())) {
@@ -572,10 +573,12 @@ class RelationshipsExtraMethods
             $model = JoinsHelper::make($builder->getModel())->getRelatedModel($this, $morphable);
             $key = $builder->getQuery()->getGrammar()->wrap(($join->alias ?? $join->tableName).'.'.($join->onlyPivot ? $this->getRelatedPivotKeyName() : $model->getKeyName()));
 
-            // Other joins repeat the related rows. That doesn't matter for an existence check, which is faster without
-            // distinct. In a many to many relationship, has() counts a related row once for each pivot row.
+            // Other joins repeat the related rows, so they are counted with distinct. An existence check doesn't need that,
+            // and is faster without it. The other cases can join a related row several times themselves, and has() counts
+            // each time: through a pivot or intermediate table, or with a join in the callback.
             $isExistenceCheck = in_array($operator, ['>=', '<'], true) && $count === 1;
-            $countSql = sprintf($isExistenceCheck || $this instanceof BelongsToMany ? 'count(%s)' : 'count(distinct %s)', $key);
+            $canRepeatRows = $isNested || $this instanceof BelongsToMany || $this instanceof HasOneOrManyThrough || !empty($join->joins);
+            $countSql = sprintf($isExistenceCheck || $canRepeatRows ? 'count(%s)' : 'count(distinct %s)', $key);
 
             $builder
                 ->selectRaw(sprintf('%s as %s_count', $countSql, Str::replace('.', '_', $model->getTable())))

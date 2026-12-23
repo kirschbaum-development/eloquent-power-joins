@@ -1422,6 +1422,38 @@ class JoinRelationshipTest extends TestCase
     }
 
     /** @test */
+    public function test_a_failed_nested_join_does_not_change_the_query()
+    {
+        $comment = factory(Comment::class)->create();
+        $user = $comment->post->user;
+        $failing = ['posts' => fn ($join) => $join->where('posts.id', 0), 'comments' => fn ($join) => $join->missingScope()];
+
+        foreach ([User::query(), User::joinRelationship('posts')] as $query) {
+            try {
+                $query->joinRelationship('posts.comments', $failing);
+                $this->fail('The scope should not exist.');
+            } catch (InvalidArgumentException) {
+            }
+
+            $this->assertEquals([$user->id], $query->joinRelationship('posts.comments')->get()->modelKeys());
+        }
+    }
+
+    /** @test */
+    public function test_a_right_join_of_a_one_of_many_relationship_can_be_repeated()
+    {
+        $post = factory(Post::class)->create();
+        [$best] = [factory(Comment::class)->create(['post_id' => $post->id, 'votes' => 5]), factory(Comment::class)->create(['post_id' => $post->id, 'votes' => 1])];
+        $query = Post::rightJoinRelationship('bestComment', 'best')->rightJoinRelationship('bestComment', 'best');
+
+        $this->assertEquals([$best->id], $query->pluck('best.id')->all());
+
+        $query->joinRelationship('bestComment', fn ($join) => $join->as('best')->where('best.votes', '<', 5));
+
+        $this->assertEquals([null], $query->pluck('posts.id')->all());
+    }
+
+    /** @test */
     public function test_a_second_callback_changes_the_soft_delete_condition()
     {
         [$post, $deleted] = factory(Post::class, 2)->create();

@@ -173,9 +173,13 @@ class PowerJoinClause extends JoinClause
      */
     public function as(string $alias, ?string $joinedTableAlias = null): self
     {
+        // A callback can set the same alias again, and the table can be a subquery that already has it.
+        if ($this->alias !== $alias) {
+            $this->table = sprintf('%s as %s', $this->table, $alias);
+        }
+
         $this->alias = $alias;
         $this->joinedTableAlias = $joinedTableAlias;
-        $this->table = sprintf('%s as %s', $this->table, $alias);
         $this->useTableAliasInConditions();
 
         if ($this->model) {

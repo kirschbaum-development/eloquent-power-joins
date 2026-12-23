@@ -327,6 +327,27 @@ class JoinsHelper
     }
 
     /**
+     * Change the joins of the query, or none of them if the change fails.
+     */
+    public function changeJoins(Builder $builder, Closure $change): void
+    {
+        $query = $builder->getQuery();
+        $joins = $query->joins;
+        $bindings = $query->bindings['join'];
+        $cache = $this->joinRelationshipCache[$builder->getModel()] ?? [];
+
+        try {
+            $change();
+        } catch (Throwable $exception) {
+            $query->joins = $joins;
+            $query->bindings['join'] = $bindings;
+            $this->joinRelationshipCache[$builder->getModel()] = $cache;
+
+            throw $exception;
+        }
+    }
+
+    /**
      * Run the join, unless the relationship was already joined. If the join fails, the query doesn't change.
      *
      * @return bool Whether the relationship was joined now
@@ -338,22 +359,15 @@ class JoinsHelper
         $isNew = !isset($this->joinRelationshipCache[$model][$relation]);
 
         if ($isNew) {
-            $joins = $query->joins;
-            $bindings = $query->bindings['join'];
+            $joins = $query->joins ?? [];
+            $offset = count($query->bindings['join']);
 
-            try {
-                $join();
-            } catch (Throwable $exception) {
-                $query->joins = $joins;
-                $query->bindings['join'] = $bindings;
-
-                throw $exception;
-            }
+            $this->changeJoins($builder, $join);
 
             $this->joinRelationshipCache[$model] ??= [];
             $this->joinRelationshipCache[$model][$relation] = [
-                'joins' => array_keys(array_diff_key($query->joins, $joins ?? [])),
-                'offset' => count($bindings),
+                'joins' => array_keys(array_diff_key($query->joins, $joins)),
+                'offset' => $offset,
             ];
         }
 
@@ -382,7 +396,7 @@ class JoinsHelper
         $offset = $cache[$cacheKey]['offset'];
 
         foreach ($cache[$cacheKey]['joins'] as $position) {
-            $length = count($joins[$position]->getBindings());
+            $length = $newLength = count($joins[$position]->getBindings());
 
             if ($joinCallback = $callback[$joins[$position]->tableName] ?? null) {
                 // Cloned queries share the join.
@@ -392,10 +406,12 @@ class JoinsHelper
                     keepLeadingOr: !method_exists($relation, 'isOneOfMany') || !$relation->isOneOfMany()
                 );
 
-                array_splice($bindings, $offset, $length, $joins[$position]->getBindings());
+                $newBindings = $joins[$position]->getBindings();
+                $newLength = count($newBindings);
+                array_splice($bindings, $offset, $length, $newBindings);
             }
 
-            $offset += count($joins[$position]->getBindings());
+            $offset += $newLength;
         }
 
         // The bindings of the next joins have moved.

@@ -4,6 +4,7 @@ namespace Kirschbaum\PowerJoins\Tests;
 
 use Illuminate\Database\PostgresConnection;
 use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
 use Kirschbaum\PowerJoins\Tests\Models\Address;
 use Kirschbaum\PowerJoins\Tests\Models\Category;
 use Kirschbaum\PowerJoins\Tests\Models\Comment;
@@ -307,5 +308,24 @@ class OrderByTest extends TestCase
         $this->assertEquals([$first->user_id], $user('posts.comments.votes', ['comments' => fn ($join) => $join->where('comments.votes', 1)]));
         $this->assertEquals([$first->user_id, $second->user_id], $user('posts.comments.votes', ['posts' => fn ($join) => $join->as('p')]));
         $this->assertEquals([$first->user_id, $second->user_id], $user('posts.comments.votes', ['posts.comments' => fn ($join) => $join->as('c')]));
+    }
+
+    /** @test */
+    public function test_order_by_only_accepts_a_function_name_as_the_aggregation()
+    {
+        foreach (['COUNT(*), (select title from posts limit 1) as leaked, COUNT', 'COUNT(distinct', "SUM\n", '1'] as $aggregation) {
+            $query = User::query();
+
+            try {
+                $query->orderByPowerJoins('posts.id', 'asc', $aggregation);
+                $this->fail("[{$aggregation}] was accepted.");
+            } catch (InvalidArgumentException $exception) {
+                $this->assertStringContainsString('is not supported', $exception->getMessage());
+            }
+
+            $this->assertNull($query->getQuery()->joins);
+        }
+
+        $this->assertQueryContains('sum(posts.id) as posts_id_sum', User::query()->orderByPowerJoins('posts.id', 'asc', 'sum')->toSql());
     }
 }

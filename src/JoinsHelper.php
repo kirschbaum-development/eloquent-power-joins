@@ -2,7 +2,6 @@
 
 namespace Kirschbaum\PowerJoins;
 
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Database\Eloquent\Relations\Relation;
@@ -103,10 +102,14 @@ class JoinsHelper
 
     /**
      * The operator of powerJoinHas() is added to the query as raw SQL, so only known ones are accepted.
+     *
+     * @param  \Illuminate\Database\Eloquent\Builder|\Illuminate\Database\Eloquent\Relations\Relation|\Illuminate\Database\Query\Builder  $query
      */
-    public static function ensureValidOperator(Builder|QueryBuilder $builder, string $operator): void
+    public static function ensureValidOperator($query, string $operator): void
     {
-        $query = $builder instanceof Builder ? $builder->getQuery() : $builder;
+        while (! $query instanceof QueryBuilder) {
+            $query = $query->getQuery();
+        }
 
         if (! in_array(strtolower($operator), array_merge($query->operators, $query->getGrammar()->getOperators()), true)) {
             throw new InvalidArgumentException("The operator [{$operator}] is not supported.");

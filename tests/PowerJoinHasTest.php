@@ -204,16 +204,22 @@ class PowerJoinHasTest extends TestCase
     }
 
     /** @test */
-    public function test_perform_having_accepts_a_query_builder()
+    public function test_perform_having_accepts_a_query_builder_and_a_relationship()
     {
         [$user1, $user2] = factory(User::class, 2)->create();
         factory(Post::class)->create(['user_id' => $user1->id]);
-        factory(Post::class, 2)->create(['user_id' => $user2->id]);
+        [, $post2] = factory(Post::class, 2)->create(['user_id' => $user2->id]);
+        factory(Comment::class, 2)->create(['post_id' => $post2->id]);
 
         $query = DB::table('users')->select('users.id')->join('posts', 'posts.user_id', '=', 'users.id')->groupBy('users.id');
         (new User)->posts()->performHavingForEloquentPowerJoins($query, '>=', 2);
 
         $this->assertEquals([$user2->id], $query->get()->pluck('id')->all());
+
+        $query = $user2->posts()->select('posts.id')->leftJoin('comments', 'comments.post_id', '=', 'posts.id')->groupBy('posts.id');
+        (new Post)->comments()->performHavingForEloquentPowerJoins($query, '>=', 2);
+
+        $this->assertEquals([$post2->id], $query->get()->modelKeys());
     }
 
     /** @test */

@@ -9,9 +9,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Database\Query\Builder;
-use Illuminate\Database\Query\Expression as RawExpression;
 use Illuminate\Database\Query\JoinClause;
-use Illuminate\Database\Query\JoinLateralClause;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -109,7 +107,7 @@ class PowerJoinClause extends JoinClause
             $queryHasTable = $this->tableIsAmbiguous || $this->joinsUseTable($this->joins ?? [], $this->tableName, includeUnclear: true);
             $tableIsAmbiguous = is_null($joinsBeforeScopes)
                 ? $queryHasTable
-                : $this->joinsUseTable(array_slice($this->joins ?? [], $joinsBeforeScopes), $this->tableName, includeUnclear: false);
+                : $this->joinsUseTable(array_slice($this->joins ?? [], $joinsBeforeScopes), $this->tableName, includeUnclear: true);
             $added = array_map(fn (array $where) => $this->useAliasInCallbackCondition($where, $tableIsAmbiguous, $queryHasTable), $added);
             $this->wheres = array_replace($this->wheres, $added);
         }
@@ -224,55 +222,61 @@ class PowerJoinClause extends JoinClause
     }
 
     /**
-     * Whether a subquery can refer to the joined table in SQL that is already compiled, such as in whereIn().
+     * Whether a subquery can refer to the joined table in SQL that is already compiled, such as in whereIn() or fromSub().
+     *
+     * It can't tell a reference to the joined table from one to a table inside the compiled SQL, so both count.
      */
     private function hasCompiledReference(Builder $query): bool
     {
-        if (collect($query->unions)->contains(fn (array $union) => $this->partHasCompiledReference($union['query'], $query))) {
-            return true;
-        }
-
-        if ($this->subqueryHasOwnTable($query, includeUnclear: true)) {
-            return false;
-        }
-
-        // A lateral join is the only table that can refer to the other ones.
-        foreach ($query->joins ?? [] as $join) {
-            if (($join instanceof JoinLateralClause && $this->partHasCompiledReference($join->table, $query)) || $this->hasCompiledReference($join)) {
+        // The joins of a query are part of it, so they don't have to be checked again for its own tables.
+        if (!$query instanceof JoinClause) {
+            if ($this->partHasCompiledReference(array_column($query->unions ?? [], 'query'), $query)) {
                 return true;
+            }
+
+            if ($this->subqueryHasOwnTable($query, includeUnclear: true)) {
+                return false;
             }
         }
 
-        return $this->partHasCompiledReference([$query->columns, $query->groups, $query->wheres, $query->havings, $query->orders], $query);
+        return $this->partHasCompiledReference([
+            $query instanceof JoinClause ? $query->table : $query->from,
+            $query->joins,
+            $query->columns,
+            $query->wheres,
+            $query->groups,
+            $query->havings,
+            $query->orders,
+        ], $query);
     }
 
     private function partHasCompiledReference(mixed $part, Builder $query): bool
     {
-        if (is_array($part)) {
-            // Raw conditions and orders have their SQL as a string.
-            $part = isset($part['sql']) && is_string($part['sql']) ? [new RawExpression($part['sql'])] : $part;
-
-            foreach ($part as $value) {
-                if (!is_scalar($value) && $this->partHasCompiledReference($value, $query)) {
-                    return true;
-                }
-            }
-
-            return false;
+        if ($part instanceof Builder || $part instanceof EloquentBuilder) {
+            return $this->hasCompiledReference($part instanceof Builder ? $part : $part->toBase());
         }
 
-        if ($part instanceof Expression) {
+        $sql = match (true) {
+            $part instanceof Expression => (string) $part->getValue($query->getGrammar()),
+            // Raw conditions and orders.
+            is_array($part) && is_string($part['sql'] ?? null) => $part['sql'],
+            default => null,
+        };
+
+        if (!is_null($sql)) {
             $prefix = preg_quote($query->getConnection()->getTablePrefix(), '/');
             $table = preg_quote(Str::afterLast($this->tableName, '.'), '/');
 
-            return (bool) preg_match("/(?<!\\w)(?:{$prefix})?{$table}[\"`\\]]?\\s*\\./i", (string) $part->getValue($query->getGrammar()));
+            return (bool) preg_match("/(?<!\\w)(?:{$prefix})?{$table}[\"`\\]]?\\s*\\./i", $sql);
         }
 
-        return match (true) {
-            $part instanceof Builder => $this->hasCompiledReference($part),
-            $part instanceof EloquentBuilder => $this->hasCompiledReference($part->toBase()),
-            default => false,
-        };
+        foreach (is_array($part) ? $part : [] as $value) {
+            if (!is_scalar($value) && $this->partHasCompiledReference($value, $query)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -488,8 +492,9 @@ class PowerJoinClause extends JoinClause
 
     private function replaceTableWithAlias(mixed $column): mixed
     {
-        return is_string($column) && Str::startsWith($column, "{$this->tableName}.")
-            ? Str::replaceFirst($this->tableName, $this->alias, $column)
+        // Table names are case-insensitive on SQLite.
+        return is_string($column) && stripos($column, "{$this->tableName}.") === 0
+            ? $this->alias.substr($column, strlen($this->tableName))
             : $column;
     }
 

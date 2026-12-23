@@ -131,6 +131,11 @@ class JoinWithGlobalScopeTest extends TestCase
             'union' => [fn ($query) => $query->whereNotExists(
                 fn ($query) => $comments($query, 1)->unionAll($comments(DB::query(), 2))
             )],
+            'table name in another case' => [fn ($query) => $query->whereNotExists(
+                fn ($query) => $query->from('comments')
+                    ->whereColumn('comments.post_id', 'posts.id')
+                    ->whereColumn('comments.user_id', DB::getDriverName() === 'sqlite' ? 'POSTS.user_id' : 'posts.user_id')
+            )],
             'selected column' => [fn ($query) => $query->whereNotExists(
                 fn ($query) => $query->from('comments')->where('comments.post_id', fn ($query) => $query->select('posts.id'))
             )],
@@ -172,6 +177,8 @@ class JoinWithGlobalScopeTest extends TestCase
 
         return [
             'whereIn()' => [fn ($query) => $query->whereIn('comments.user_id', $authors)],
+            'fromSub()' => [fn ($query) => $query->fromSub(DB::table('comments')->whereColumn('comments.user_id', 'posts.user_id'), 'comments')],
+            'joinSub()' => [fn ($query) => $query->joinSub($authors(DB::query()), 'authors', 'authors.id', '=', 'comments.user_id')],
             'raw condition' => [fn ($query) => $query->whereRaw('comments.user_id = posts.user_id')],
             'lateral join' => [fn ($query) => $query->joinLateral($authors(DB::query()), 'authors')->whereColumn('comments.user_id', 'authors.id')],
         ];
@@ -219,5 +226,24 @@ class JoinWithGlobalScopeTest extends TestCase
         $query = User::joinRelationship('scopedPosts', fn ($join) => $join->as('p')->withGlobalScopes());
 
         $this->assertEquals([$later->id], $query->distinct()->pluck('p.id')->all());
+    }
+
+    /** @test */
+    public function test_a_global_scope_can_join_raw_sql_with_the_table_name()
+    {
+        $post = new class extends Post {
+            protected $table = 'posts';
+        };
+        $post::addGlobalScope('allowed', function ($query) {
+            $allowed = $query->qualifyColumn('id') === 'posts.id' ? 'allowed' : 'posts';
+
+            // The quote in the comment makes the alias unclear.
+            $query->crossJoinSub("select 1 as number /* author's list */", $allowed)->whereColumn("{$allowed}.number", $query->qualifyColumn('id'));
+        });
+        User::resolveRelationUsing('scopedPosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
+
+        $query = User::joinRelationship('scopedPosts', fn ($join) => $join->as('p')->withGlobalScopes());
+
+        $this->assertQueryContains('and posts.number = p.id', $query->toSql());
     }
 }

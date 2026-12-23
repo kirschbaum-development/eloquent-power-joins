@@ -149,7 +149,7 @@ class RelationshipsExtraMethods
                 }
 
                 if ($callback && is_callable($callback)) {
-                    $callback($join);
+                    $join->applyCallback($callback);
                 }
             }, $this->query->getModel());
         };
@@ -180,7 +180,7 @@ class RelationshipsExtraMethods
                 );
 
                 if (is_array($callback) && isset($callback[$this->getTable()])) {
-                    $callback[$this->getTable()]($join);
+                    $join->applyCallback($callback[$this->getTable()]);
                 }
             });
 
@@ -205,7 +205,7 @@ class RelationshipsExtraMethods
                 }
 
                 if (is_array($callback) && isset($callback[$this->getModel()->getTable()])) {
-                    $callback[$this->getModel()->getTable()]($join);
+                    $join->applyCallback($callback[$this->getModel()->getTable()]);
                 }
             }, $this->getModel());
 
@@ -243,7 +243,7 @@ class RelationshipsExtraMethods
                 }
 
                 if (is_array($callback) && isset($callback[$this->getTable()])) {
-                    $callback[$this->getTable()]($join);
+                    $join->applyCallback($callback[$this->getTable()]);
                 }
             });
 
@@ -267,7 +267,7 @@ class RelationshipsExtraMethods
                 }
 
                 if (is_array($callback) && isset($callback[$this->getModel()->getTable()])) {
-                    $callback[$this->getModel()->getTable()]($join);
+                    $join->applyCallback($callback[$this->getModel()->getTable()]);
                 }
             }, $this->getModel());
 
@@ -343,7 +343,7 @@ class RelationshipsExtraMethods
                 }
 
                 if ($callback && is_callable($callback)) {
-                    $callback($join);
+                    $join->applyCallback($callback);
                 }
             }, $modelInstance);
 
@@ -392,20 +392,13 @@ class RelationshipsExtraMethods
     protected function applyOneOfManyCondition()
     {
         return function (PowerJoinClause $join, $callback, bool $disableExtraConditions) {
-            $original = $join->wheres;
+            $oneOfMany = method_exists($this, 'isOneOfMany') && $this->isOneOfMany();
             if (is_callable($callback)) {
-                $callback($join);
+                $join->applyCallback($callback, keepLeadingOr: !$oneOfMany);
             }
 
-            if (!method_exists($this, 'isOneOfMany') || !$this->isOneOfMany()) {
+            if (!$oneOfMany) {
                 return;
-            }
-
-            $added = array_diff_key($join->wheres, $original);
-            if (collect($added)->contains(fn ($where) => str_starts_with($where['boolean'], 'or'))) {
-                // Preserve changes to existing conditions (onlyTrashed, aliases) and binding order.
-                $join->wheres = array_intersect_key($join->wheres, $original);
-                $join->where(fn ($group) => $group->mergeWheres($added, []));
             }
 
             if ($disableExtraConditions && $this->usesSoftDeletes($this->getRelated())) {
@@ -488,11 +481,11 @@ class RelationshipsExtraMethods
                 }
 
                 if (is_array($callback) && isset($callback[$this->getThroughParent()->getTable()])) {
-                    $callback[$this->getThroughParent()->getTable()]($join);
+                    $join->applyCallback($callback[$this->getThroughParent()->getTable()]);
                 }
 
                 if ($callback && is_callable($callback)) {
-                    $callback($join);
+                    $join->applyCallback($callback);
                 }
             }, $this->getThroughParent());
 
@@ -516,7 +509,7 @@ class RelationshipsExtraMethods
                 }
 
                 if (is_array($callback) && isset($callback[$this->getModel()->getTable()])) {
-                    $callback[$this->getModel()->getTable()]($join);
+                    $join->applyCallback($callback[$this->getModel()->getTable()]);
                 }
             }, $this->getModel());
 

@@ -3,6 +3,7 @@
 namespace Kirschbaum\PowerJoins;
 
 use Closure;
+use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
@@ -38,6 +39,16 @@ class PowerJoinClause extends JoinClause
     public ?string $joinedTableAlias = null;
 
     /**
+     * Whether the query already uses the table name, so it can mean another table than the joined one.
+     */
+    protected bool $tableIsAmbiguous;
+
+    /**
+     * Whether the running callback asked for the global scopes, or null without a callback.
+     */
+    protected ?bool $addGlobalScopes = null;
+
+    /**
      * Create a new join clause instance.
      */
     public function __construct(Builder $parentQuery, $type, string $table, ?Model $model = null)
@@ -46,6 +57,119 @@ class PowerJoinClause extends JoinClause
 
         $this->model = $model;
         $this->tableName = $table;
+        $this->tableIsAmbiguous = $this->queryUsesTable($parentQuery, includeUnclear: true);
+    }
+
+    /**
+     * Run the callback of the join, make its conditions use the alias, and group them if they have an OR.
+     *
+     * @param bool $keepLeadingOr Whether a callback that starts with an OR is an alternative to the existing conditions
+     */
+    public function applyCallback(callable $callback, bool $keepLeadingOr = true): self
+    {
+        $original = $this->wheres;
+        $this->addGlobalScopes = false;
+
+        try {
+            $callback($this);
+        } finally {
+            $addGlobalScopes = $this->addGlobalScopes;
+            $this->addGlobalScopes = null;
+        }
+
+        $added = array_diff_key($this->wheres, $original);
+
+        if ($this->alias) {
+            // The callback can join the table again.
+            $tableIsAmbiguous = $this->tableIsAmbiguous || $this->joinsUseTable($this, includeUnclear: true);
+            $added = array_map(fn (array $where) => $this->useAliasInCallbackCondition($where, $tableIsAmbiguous), $added);
+            $this->wheres = array_replace($this->wheres, $added);
+        }
+
+        $isOr = fn (array $where) => Str::startsWith($where['boolean'], 'or');
+
+        // Like in whereHas(), a callback that starts with an OR is an alternative to the existing conditions.
+        if (collect($added)->skip($keepLeadingOr ? 1 : 0)->contains($isOr)) {
+            $this->wheres = array_intersect_key($this->wheres, $original);
+            $this->where(
+                // The bindings are already in the join, in the same order.
+                fn ($group) => $group->mergeWheres($added, []),
+                boolean: $keepLeadingOr && $isOr(reset($added)) ? 'or' : 'and'
+            );
+        }
+
+        return $addGlobalScopes ? $this->groupOrConditions()->withGlobalScopes() : $this;
+    }
+
+    /**
+     * Put the existing conditions inside parentheses, so the next ones apply to all the alternatives.
+     */
+    public function groupOrConditions(): self
+    {
+        if (collect($this->wheres)->skip(1)->contains(fn (array $where) => Str::startsWith($where['boolean'], 'or'))) {
+            $wheres = $this->wheres;
+            $this->wheres = [];
+            $this->where(fn ($group) => $group->mergeWheres($wheres, []));
+        }
+
+        return $this;
+    }
+
+    /**
+     * Whether the query has a table or an alias with the name of the joined table.
+     *
+     * @param bool $includeUnclear Whether a possible use counts too: raw SQL that has the name, or the name without its schema
+     */
+    private function queryUsesTable(Builder $query, bool $includeUnclear): bool
+    {
+        if ($this->joinsUseTable($query, $includeUnclear)) {
+            return true;
+        }
+
+        $table = $query instanceof JoinClause ? $query->table : $query->from;
+        $nameWithoutSchema = Str::afterLast($this->tableName, '.');
+
+        if ($table instanceof Expression) {
+            // Raw SQL already has the table prefix, and can quote the schema and the table separately.
+            $rawName = preg_quote($query->getConnection()->getTablePrefix().$nameWithoutSchema, '/');
+
+            return $includeUnclear && preg_match("/(?<!\\w){$rawName}(?!\\w)/i", (string) $table->getValue($query->getGrammar()));
+        }
+
+        // A table with an alias can't be used by its own name.
+        return preg_match('/(?:^|[\s.])'.preg_quote($this->tableName, '/').'\s*$/i', (string) $table)
+            || ($includeUnclear && preg_match('/(?:^|\s)'.preg_quote($nameWithoutSchema, '/').'\s*$/i', (string) $table));
+    }
+
+    private function joinsUseTable(Builder $query, bool $includeUnclear): bool
+    {
+        foreach ($query->joins ?? [] as $join) {
+            if ($this->queryUsesTable($join, $includeUnclear)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    protected function useAliasInCallbackCondition(array $where, bool $tableIsAmbiguous): array
+    {
+        if ($where['type'] === 'Nested') {
+            $where['query'] = $where['query']->clone();
+            $where['query']->wheres = array_map(
+                fn (array $condition) => $this->useAliasInCallbackCondition($condition, $tableIsAmbiguous),
+                $where['query']->wheres
+            );
+
+            return $where;
+        }
+
+        // Comparisons and subqueries can refer to the other table with the same name.
+        if ($tableIsAmbiguous && ($where['type'] === 'Column' || isset($where['query']))) {
+            return $where;
+        }
+
+        return $this->qualifyCondition($where, unqualified: false, isCallback: true);
     }
 
     /**
@@ -79,7 +203,7 @@ class PowerJoinClause extends JoinClause
     }
 
     /**
-     * Apply the global scopes to the joined query.
+     * Apply the global scopes to the joined query. In a callback they are added at the end, so an OR can't bypass them.
      */
     public function withGlobalScopes(): self
     {
@@ -87,17 +211,21 @@ class PowerJoinClause extends JoinClause
             return $this;
         }
 
-        foreach ($this->model->getGlobalScopes() as $scope) {
-            if ($scope instanceof Closure) {
-                $scope->call($this, $this);
-                continue;
-            }
+        if (!is_null($this->addGlobalScopes)) {
+            $this->addGlobalScopes = true;
 
+            return $this;
+        }
+
+        foreach ($this->model->getGlobalScopes() as $scope) {
             if ($scope instanceof SoftDeletingScope) {
                 continue;
             }
 
-            (new $scope())->apply($this, $this->model);
+            $this->applyCallback(
+                fn () => $scope instanceof Closure ? $scope->call($this, $this) : (new $scope())->apply($this, $this->model),
+                keepLeadingOr: false
+            );
         }
 
         return $this;
@@ -125,8 +253,11 @@ class PowerJoinClause extends JoinClause
 
     /**
      * Qualify the columns of a condition by the alias or the table of the joined model, raw SQL is kept as it is.
+     *
+     * When the raw tables of a subquery have the table name, it is not clear which table a column belongs to. Then
+     * the conditions of a relationship use the alias, and the conditions of a callback keep the name they were given.
      */
-    public function qualifyCondition(array $where, bool $unqualified = true): array
+    public function qualifyCondition(array $where, bool $unqualified = true, bool $isCallback = false): array
     {
         $qualify = function (mixed $column) use ($unqualified): mixed {
             $column = $this->alias ? $this->replaceTableWithAlias($column) : $column;
@@ -147,10 +278,10 @@ class PowerJoinClause extends JoinClause
         }
 
         // The columns of a subquery without a table belong to the table of the subquery.
-        if ($where['type'] === 'Nested' || (isset($where['query']) && $where['query']->from !== $this->tableName)) {
+        if ($where['type'] === 'Nested' || (isset($where['query']) && !$this->queryUsesTable($where['query'], includeUnclear: $isCallback))) {
             $where['query'] = $where['query']->clone();
             $where['query']->wheres = array_map(
-                fn (array $condition) => $this->qualifyCondition($condition, $unqualified && $where['type'] === 'Nested'),
+                fn (array $condition) => $this->qualifyCondition($condition, $unqualified && $where['type'] === 'Nested', $isCallback),
                 $where['query']->wheres
             );
         }
@@ -160,21 +291,22 @@ class PowerJoinClause extends JoinClause
 
     protected function useAliasInWhereColumnType(array $where): array
     {
-        $key = $this->model->getKeyName();
-        $table = $this->tableName;
+        if (!is_string($where['first']) || !is_string($where['second'])) {
+            return $where;
+        }
 
         // if it was already replaced, skip
         if (Str::startsWith($where['first'].'.', $this->alias.'.') || Str::startsWith($where['second'].'.', $this->alias.'.')) {
             return $where;
         }
 
-        if (Str::contains($where['first'], $table) && Str::contains($where['second'], $table)) {
-            // if joining the same table, only replace the correct table.key pair
-            $where['first'] = str_replace($table.'.'.$key, $this->alias.'.'.$key, $where['first']);
-            $where['second'] = str_replace($table.'.'.$key, $this->alias.'.'.$key, $where['second']);
-        } else {
-            $where['first'] = str_replace($table.'.', $this->alias.'.', $where['first']);
-            $where['second'] = str_replace($table.'.', $this->alias.'.', $where['second']);
+        // if joining the same table, only replace the correct table.key pair
+        $joiningTheSameTable = Str::startsWith($where['first'], "{$this->tableName}.") && Str::startsWith($where['second'], "{$this->tableName}.");
+
+        foreach (['first', 'second'] as $side) {
+            if (!$joiningTheSameTable || $where[$side] === $this->tableName.'.'.$this->model?->getKeyName()) {
+                $where[$side] = $this->replaceTableWithAlias($where[$side]);
+            }
         }
 
         return $where;

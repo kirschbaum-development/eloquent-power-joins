@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Query\Grammars\PostgresGrammar;
 use Illuminate\Database\Query\JoinClause;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
@@ -211,13 +212,11 @@ class PowerJoinClause extends JoinClause
             return $where;
         }
 
-        // Compiled SQL keeps the table name. When that is another table, the whole subquery keeps it too, because the
-        // subquery would compare two different rows.
-        if ($queryHasTable && isset($where['query']) && $this->hasCompiledReference($where['query'])) {
-            return $where;
-        }
+        $qualified = $this->qualifyCondition($where, unqualified: false, isCallback: true);
 
-        return $this->qualifyCondition($where, unqualified: false, isCallback: true);
+        // Compiled SQL keeps the table name. When that is another table, the whole subquery keeps it too, because the
+        // subquery would compare two different rows. In the qualified subquery, all unions are query builders.
+        return $queryHasTable && isset($where['query']) && $this->hasCompiledReference($qualified['query']) ? $where : $qualified;
     }
 
     /**
@@ -229,10 +228,8 @@ class PowerJoinClause extends JoinClause
     {
         // The joins of a query are part of it, so they don't have to be checked again for its own tables.
         if (!$query instanceof JoinClause) {
-            foreach ($query->unions ?? [] as ['query' => $union]) {
-                if ($this->hasCompiledReference($union instanceof Builder ? $union : $union->toBase())) {
-                    return true;
-                }
+            if ($this->partHasCompiledReference(array_column($query->unions ?? [], 'query'), $query)) {
+                return true;
             }
 
             if ($this->subqueryHasOwnTable($query, includeUnclear: true)) {
@@ -243,7 +240,8 @@ class PowerJoinClause extends JoinClause
         return $this->partHasCompiledReference([
             $query instanceof JoinClause ? $query->table : $query->from,
             $query->joins,
-            $query->distinct,
+            // Other databases ignore the columns of distinct().
+            $query->getGrammar() instanceof PostgresGrammar ? $query->distinct : null,
             $query->columns,
             $query->wheres,
             $query->groups,
@@ -453,9 +451,11 @@ class PowerJoinClause extends JoinClause
             $query->{$conditions} = $this->qualifyConditions($query->{$conditions}, unqualified: false, isCallback: $isCallback);
         }
 
-        // On PostgreSQL, distinct() can have columns.
+        // PostgreSQL compiles the columns of distinct() to DISTINCT ON.
         foreach (['distinct', 'columns', 'groups'] as $columns) {
-            $query->{$columns} = is_array($query->{$columns}) ? array_map($this->replaceTableWithAlias(...), $query->{$columns}) : $query->{$columns};
+            if (is_array($query->{$columns})) {
+                $query->{$columns} = array_map($this->replaceTableWithAlias(...), $query->{$columns});
+            }
         }
 
         foreach ($query->orders ?? [] as $index => $order) {

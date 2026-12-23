@@ -143,6 +143,9 @@ class JoinWithGlobalScopeTest extends TestCase
             'distinct on' => [fn ($query) => $query->whereNotExists(
                 fn ($query) => $query->from('comments')->distinct('posts.id')->orderBy('posts.id')->whereColumn('comments.post_id', 'posts.id')
             )],
+            'distinct columns that are not compiled' => [fn ($query) => $query->whereNotExists(
+                fn ($query) => $query->from('comments')->distinct(DB::raw('posts.id'))->whereColumn('comments.post_id', 'posts.id')
+            )],
         ];
     }
 
@@ -150,8 +153,8 @@ class JoinWithGlobalScopeTest extends TestCase
     #[DataProvider('scopesWithSubqueries')]
     public function test_global_scopes_with_subqueries_filter_the_same_rows_as_in_the_model(Closure $scope)
     {
-        if ($this->dataName() === 'distinct on' && DB::getDriverName() !== 'pgsql') {
-            $this->markTestSkipped('Only PostgreSQL has DISTINCT ON.');
+        if ($this->dataName() === (DB::getDriverName() === 'pgsql' ? 'distinct columns that are not compiled' : 'distinct on')) {
+            $this->markTestSkipped('Only PostgreSQL compiles the columns of distinct().');
         }
 
         $post = new class extends Post {
@@ -219,6 +222,33 @@ class JoinWithGlobalScopeTest extends TestCase
 
         $this->assertEmpty($post->newQuery()->pluck('id'));
         $this->assertEmpty($query->pluck('p.id'));
+    }
+
+    /** @test */
+    public function test_a_relationship_in_a_union_applies_its_global_scopes_once()
+    {
+        $calls = 0;
+        $comment = new class extends Comment {
+            protected $table = 'comments';
+        };
+        $comment::addGlobalScope('counted', function () use (&$calls) {
+            ++$calls;
+        });
+        $post = new class extends Post {
+            protected $table = 'posts';
+        };
+        $post::addGlobalScope('commented', function ($query) use ($comment, &$calls) {
+            $comments = (new User())->forceFill(['id' => 1])->hasMany($comment::class, 'user_id');
+            $query->whereExists(fn ($query) => $query->from('comments')->unionAll($comments));
+
+            // Laravel applies the scopes to get the bindings of the union.
+            $calls = 0;
+        });
+        User::resolveRelationUsing('scopedPosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
+
+        User::crossJoin('posts')->joinRelationship('scopedPosts', fn ($join) => $join->as('p')->withGlobalScopes());
+
+        $this->assertSame(1, $calls);
     }
 
     /** @test */

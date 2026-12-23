@@ -4,6 +4,7 @@ namespace Kirschbaum\PowerJoins;
 
 use Closure;
 use Illuminate\Contracts\Database\Query\Expression;
+use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
@@ -143,7 +144,7 @@ class PowerJoinClause extends JoinClause
             $wheres = $this->wheres;
             $this->wheres = [];
             $this->where(fn ($group) => $group->mergeWheres($wheres, []));
-            $this->wheres[0]['hasExistingConditions'] = true;
+            $this->wheres[0]['isImplicitGroup'] = true;
         }
 
         return $this;
@@ -152,55 +153,75 @@ class PowerJoinClause extends JoinClause
     /**
      * Run the given local scopes. In Eloquent, this would group the conditions of the relationship too.
      */
-    public function scopes(array|string $scopes): self
+    public function scopes(array|string $scopes): mixed
     {
-        foreach (Arr::wrap($scopes) as $scope => $parameters) {
-            // A scope without parameters is given by its name only.
-            is_int($scope) ? $this->__call($parameters, []) : $this->__call($scope, Arr::wrap($parameters));
+        $result = $this;
+
+        if (!$this->getModel()) {
+            return $result;
         }
 
-        return $this;
+        foreach (Arr::wrap($scopes) as $scope => $parameters) {
+            // A scope without parameters is given by its name only.
+            [$scope, $parameters] = is_int($scope) ? [$parameters, []] : [$scope, Arr::wrap($parameters)];
+
+            // The scopes can require an Eloquent builder.
+            $builder = $this->getModel()->newEloquentBuilder($this)->setModel($this->getModel());
+            $result = $this->callLocalScope(fn () => $this->getModel()->callNamedScope($scope, [$builder, ...$parameters]));
+        }
+
+        return $result instanceof EloquentBuilder ? $this : $result;
     }
 
     /**
-     * Run a local scope. Like in Eloquent, an OR before or inside the scope stays in its own group.
+     * Run a local scope. Like in Eloquent, when the scope adds conditions, its own conditions and the ones of the
+     * callback before it are grouped if they have an OR.
      */
     private function callLocalScope(callable $scope): mixed
     {
         $conditionsBefore = $this->conditionsBefore;
-        $this->groupOrConditionsAfter($conditionsBefore);
-        $this->conditionsBefore = $this->wheres;
+        $this->conditionsBefore = $existing = $this->wheres;
 
         try {
             $result = $scope() ?? $this;
-            $this->groupOrConditionsAfter($this->conditionsBefore);
         } finally {
             $this->conditionsBefore = $conditionsBefore;
+        }
+
+        if ($added = array_diff_key($this->wheres, $existing)) {
+            $existing = array_intersect_key($this->wheres, $existing);
+
+            $this->wheres = array_intersect_key($existing, $conditionsBefore)
+                + $this->groupIfOr(array_diff_key($existing, $conditionsBefore))
+                + $this->groupIfOr($added);
         }
 
         return $result;
     }
 
     /**
-     * Put the conditions that were added after the given ones inside parentheses, if they have an OR.
+     * Put the conditions inside parentheses, if there is an OR after the first one.
      */
-    private function groupOrConditionsAfter(array $existing): void
+    private function groupIfOr(array $wheres): array
     {
-        $added = array_diff_key($this->wheres, $existing);
-        $isOr = fn (array $where) => Str::startsWith($where['boolean'], 'or');
+        $first = array_key_first($wheres);
 
-        if (collect($added)->skip(1)->contains($isOr)) {
-            $group = $this->newQuery();
-            $group->wheres = $added;
+        foreach ($wheres as $index => $where) {
+            if ($index !== $first && Str::startsWith($where['boolean'], 'or')) {
+                $group = $this->newQuery();
+                $group->wheres = $wheres;
 
-            // The group has the index of its first condition, so it stays distinct from the existing ones.
-            $this->wheres = array_diff_key($this->wheres, $added) + [array_key_first($added) => [
-                'type' => 'Nested',
-                'query' => $group,
-                'boolean' => $isOr(reset($added)) ? 'or' : 'and',
-                'hasExistingConditions' => true,
-            ]];
+                // The group has the index of its first condition, so it stays distinct from the existing ones.
+                return [$first => [
+                    'type' => 'Nested',
+                    'query' => $group,
+                    'boolean' => Str::startsWith($wheres[$first]['boolean'], 'or') ? 'or' : 'and',
+                    'isImplicitGroup' => true,
+                ]];
+            }
         }
+
+        return $wheres;
     }
 
     /**
@@ -464,7 +485,7 @@ class PowerJoinClause extends JoinClause
                 $this->wheres[$index] = $this->useAliasInWhereColumnType($where);
             } elseif (isset($where['column'])) {
                 $this->wheres[$index]['column'] = $this->replaceTableWithAlias($where['column']);
-            } elseif (isset($where['hasExistingConditions'])) {
+            } elseif (isset($where['isImplicitGroup'])) {
                 $this->wheres[$index]['query'] = $where['query']->clone();
                 $this->wheres[$index]['query']->alias = $this->alias;
                 $this->wheres[$index]['query']->useTableAliasInConditions();
@@ -707,9 +728,13 @@ class PowerJoinClause extends JoinClause
         foreach ($wheres as $index => $where) {
             if ($where['type'] === 'Null' && Str::contains($where['column'], $this->getModel()->getDeletedAtColumn())) {
                 $wheres[$index] = $replace($where);
-            } elseif (isset($where['hasExistingConditions'])) {
+            } elseif (isset($where['isImplicitGroup'])) {
                 $wheres[$index]['query'] = $where['query']->clone();
                 $wheres[$index]['query']->wheres = $this->replaceSoftDeleteConditions($where['query']->wheres, $replace);
+
+                if (!$wheres[$index]['query']->wheres) {
+                    $wheres[$index] = null;
+                }
             }
 
             // Preserve the next index so callback predicates stay distinct from existing ones.

@@ -3,6 +3,7 @@
 namespace Kirschbaum\PowerJoins\Tests;
 
 use Closure;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Kirschbaum\PowerJoins\PowerJoinClause;
 use Kirschbaum\PowerJoins\Tests\Models\Category;
@@ -12,6 +13,7 @@ use Kirschbaum\PowerJoins\Tests\Models\Image;
 use Kirschbaum\PowerJoins\Tests\Models\Post;
 use Kirschbaum\PowerJoins\Tests\Models\User;
 use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
 
 class JoinClauseWhereTest extends TestCase
 {
@@ -379,7 +381,16 @@ class JoinClauseWhereTest extends TestCase
             'a scope that starts with an OR' => [fn ($query) => $query->where('posts.title', 'a')->orTitled('b')->published()],
             'a scope that calls a scope' => [fn ($query) => $query->publishedB()],
             'in a closure' => [fn ($query) => $query->where(fn ($query) => $aOrB($query)->published())],
-            'scopes()' => [fn ($query) => $aOrB($query)->scopes(['published', 'publishedOrTitled' => 'a'])],
+            'scopes()' => [fn ($query) => $aOrB($query)->scopes(['published', 'titled' => 'b'])],
+            'a scope that adds nothing' => [fn ($query) => $aOrB($query)->titled(null)->where('posts.published', true)],
+            'a scope that fails' => [function ($query) use ($aOrB) {
+                try {
+                    $aOrB($query)->failing();
+                } catch (RuntimeException) {
+                }
+
+                return $query->where('posts.published', true);
+            }],
         ];
     }
 
@@ -400,6 +411,16 @@ class JoinClauseWhereTest extends TestCase
                 $query->orWhere('posts.title', $title);
             }
 
+            public function scopeTitled($query, ?string $title)
+            {
+                return $query->when($title, fn ($query) => $query->where('posts.title', $title));
+            }
+
+            public function scopeFailing($query): void
+            {
+                throw new RuntimeException();
+            }
+
             public function scopePublishedB($query): void
             {
                 $query->publishedOrTitled('a')->where('posts.title', 'b');
@@ -417,6 +438,40 @@ class JoinClauseWhereTest extends TestCase
         $this->assertEquals($expected, User::joinRelationship('scopedPosts', $callback)->orderBy('posts.id')->pluck('posts.id')->all());
         // The alias is also used in the conditions that a scope has already grouped.
         $this->assertEquals($expected, User::joinRelationship('scopedPosts', fn ($join) => $callback($join)->as('p'))->orderBy('p.id')->pluck('p.id')->all());
+    }
+
+    /** @test */
+    public function test_scopes_can_require_an_eloquent_builder()
+    {
+        $post = new class extends Post {
+            protected $table = 'posts';
+
+            public function scopeTyped(Builder $query, string $title): Builder
+            {
+                return $query->where('posts.title', $title);
+            }
+        };
+        User::resolveRelationUsing('typedPosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
+
+        $query = User::joinRelationship('typedPosts', fn ($join) => $join
+            ->where('posts.title', 'a')
+            ->orWhere('posts.published', true)
+            ->scopes(['typed' => 'b'])
+            ->as('p'));
+
+        $this->assertQueryContains('and (p.title = ? or p.published = ?) and p.title = ?', $query->toSql());
+    }
+
+    /** @test */
+    public function test_with_trashed_after_a_local_scope_removes_the_grouped_conditions()
+    {
+        $query = User::joinRelationship('posts', fn ($join) => $join
+            ->whereNull('posts.deleted_at')
+            ->orWhereNull('posts.deleted_at')
+            ->published()
+            ->withTrashed());
+
+        $this->assertQueryContains('on posts.user_id = users.id and posts.published = ? where', $query->toSql());
     }
 
     /** @test */

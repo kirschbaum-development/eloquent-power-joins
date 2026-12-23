@@ -250,11 +250,11 @@ class JoinClauseWhereTest extends TestCase
         }
 
         [$post, $other] = factory(Post::class, 2)->create();
-        factory(Comment::class)->create(['post_id' => $post->id]);
+        factory(Comment::class)->create(['id' => $post->id, 'post_id' => $post->id]);
 
-        foreach (["'posts'", "comments as 'posts'", "users join 'posts' on users.name <> 'x'"] as $table) {
+        foreach (["'posts'", "main.'posts'", "comments as 'posts'", "comments 'posts'", "comments, 'posts'", "users join 'posts' on users.name <> 'x'"] as $table) {
             $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists(
-                fn ($query) => $query->fromRaw($table)->where('posts.id', 1)
+                fn ($query) => $query->fromRaw($table)->where('posts.id', $post->id)
             ));
 
             $this->assertEquals([$post->id, $other->id], $query->orderBy('p.id')->pluck('p.id')->all());

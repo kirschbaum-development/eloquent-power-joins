@@ -82,8 +82,9 @@ class PowerJoinClause extends JoinClause
      * Run the callback of the join, make its conditions use the alias, and group them if they have an OR.
      *
      * @param bool $keepLeadingOr Whether a callback that starts with an OR is an alternative to the existing conditions
+     * @param bool $isGlobalScope Whether the table name always means the joined table, because the scope belongs to its model
      */
-    public function applyCallback(callable $callback, bool $keepLeadingOr = true): self
+    public function applyCallback(callable $callback, bool $keepLeadingOr = true, bool $isGlobalScope = false): self
     {
         $original = $this->wheres;
         $this->conditionsWithAlias = $this->alias ? $original : [];
@@ -101,7 +102,7 @@ class PowerJoinClause extends JoinClause
 
         if ($this->alias) {
             // The callback can join the table again.
-            $tableIsAmbiguous = $this->tableIsAmbiguous || $this->joinsUseTable($this, includeUnclear: true);
+            $tableIsAmbiguous = !$isGlobalScope && ($this->tableIsAmbiguous || $this->joinsUseTable($this, includeUnclear: true));
             $added = array_map(fn (array $where) => $this->useAliasInCallbackCondition($where, $tableIsAmbiguous), $added);
             $this->wheres = array_replace($this->wheres, $added);
         }
@@ -249,7 +250,8 @@ class PowerJoinClause extends JoinClause
 
             $this->applyCallback(
                 fn () => $scope instanceof Closure ? $scope->call($this, $this) : (new $scope())->apply($this, $this->model),
-                keepLeadingOr: false
+                keepLeadingOr: false,
+                isGlobalScope: true
             );
         }
 

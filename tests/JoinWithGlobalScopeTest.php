@@ -4,6 +4,7 @@ namespace Kirschbaum\PowerJoins\Tests;
 
 use Closure;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Kirschbaum\PowerJoins\Tests\Models\Comment;
 use Kirschbaum\PowerJoins\Tests\Models\Post;
 use Kirschbaum\PowerJoins\Tests\Models\PostWithClosureGlobalScope;
 use Kirschbaum\PowerJoins\Tests\Models\PostWithGlobalScope;
@@ -67,5 +68,55 @@ class JoinWithGlobalScopeTest extends TestCase
 
         $query = $user->query()->joinRelationship('posts', fn ($join) => $join->withGlobalScopes())->toSql();
         $this->assertQueryContains('"posts"."published" = ?', $query);
+    }
+
+    public static function queriesWithTheTableTwice(): array
+    {
+        return [
+            'in the main query' => [
+                fn ($query) => $query->crossJoin('posts'),
+                fn ($join) => $join->as('p')->withGlobalScopes(),
+            ],
+            'in the callback' => [
+                fn ($query) => $query,
+                fn ($join) => $join->as('p')->withGlobalScopes()->join('posts', 'posts.user_id', '=', 'p.user_id'),
+            ],
+        ];
+    }
+
+    /** @test */
+    #[DataProvider('queriesWithTheTableTwice')]
+    public function test_global_scopes_filter_the_joined_table_when_the_query_has_it_twice(Closure $prepare, Closure $callback)
+    {
+        $post = new class extends Post {
+            protected $table = 'posts';
+
+            protected static function booted(): void
+            {
+                static::addGlobalScope('edited', fn ($query) => $query->whereColumn('posts.updated_at', '>', 'posts.created_at'));
+                static::addGlobalScope('commented', fn ($query) => $query->whereExists(
+                    fn ($query) => $query->from('comments')->whereColumn('comments.post_id', 'posts.id')
+                ));
+            }
+        };
+        $user = new class extends User {
+            public static string $postClass;
+
+            protected $table = 'users';
+
+            public function posts(): HasMany
+            {
+                return $this->hasMany(static::$postClass, 'user_id');
+            }
+        };
+        $user::$postClass = $post::class;
+
+        $author = factory(User::class)->create();
+        [$matching, $notEdited, $notCommented] = factory(Post::class, 3)->create(['user_id' => $author->id, 'created_at' => '2024-01-01', 'updated_at' => '2024-01-02']);
+        Post::whereKey($notEdited->id)->toBase()->update(['updated_at' => '2024-01-01']);
+        factory(Comment::class)->create(['post_id' => $matching->id]);
+        factory(Comment::class)->create(['post_id' => $notEdited->id]);
+
+        $this->assertEquals([$matching->id], $prepare($user->query())->joinRelationship('posts', $callback)->distinct()->pluck('p.id')->all());
     }
 }

@@ -69,6 +69,13 @@ You can also keep joining after a `morphTo` relationship, using the `morphable` 
 
 ```php
 Image::joinRelationship('imageable.user', morphable: Post::class);
+Image::powerJoinHas('imageable.user', morphable: Post::class);
+```
+
+As in `has()`, the fourth argument of `powerJoinHas()` can be `'or'`, to match any of the conditions:
+
+```php
+User::powerJoinHas('posts')->powerJoinHas('comments', '>=', 1, 'or');
 ```
 
 ## Documentation

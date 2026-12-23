@@ -114,7 +114,7 @@ class JoinRelationship
             $relation = $this->getRelationWithoutConstraintsProxy($relationName);
             $relatedModel = $joinHelper->getRelatedModel($relation, $morphable);
             $relationCallback = $joinHelper->getRelationshipCallback($relation, $relationName, $relatedModel, $callback);
-            $alias = $joinHelper->getAliasName(
+            [$alias, $relationCallback, $onlyPivot] = $joinHelper->resolveCallback(
                 // Joining only a morphTo relationship keeps the table name, unless the callback sets an alias.
                 $useAlias && !$relation instanceof MorphTo,
                 $relation,
@@ -123,16 +123,13 @@ class JoinRelationship
                 $relationCallback
             );
 
-            $aliasString = is_array($alias) ? implode('.', $alias) : $alias;
             $useAlias = $alias ? true : $useAlias;
 
             // Different morphable classes are different joins, even if they have the same table.
             $relatedKey = $relation instanceof MorphTo ? $relatedModel::class : $relatedModel->getTable();
-            $relationJoinCache = $alias
-                ? "{$aliasString}.{$relatedKey}.{$relationName}"
-                : "{$relatedKey}.{$relationName}";
+            $relationJoinCache = $joinHelper->getJoinCacheKey($this, "{$relatedKey}.{$relationName}", $alias, $onlyPivot);
 
-            $isNew = $joinHelper->joinRelationshipOnce($this, $relationJoinCache, function () use ($relation, $joinType, $relationCallback, $alias, $useAlias, $relatedModel, $disableExtraConditions, $morphable) {
+            $isNew = $joinHelper->joinRelationshipOnce($this, $relationJoinCache, function () use ($relation, $joinType, $relationCallback, $alias, $useAlias, $relatedModel, $disableExtraConditions, $morphable, $onlyPivot) {
                 if ($useAlias) {
                     StaticCache::setTableAliasForModel($relatedModel, $alias);
                 }
@@ -144,6 +141,7 @@ class JoinRelationship
                     alias: $alias,
                     disableExtraConditions: $disableExtraConditions,
                     morphable: $morphable,
+                    onlyPivot: $onlyPivot,
                 );
 
                 // Clear only the related model's alias from cache after join is performed
@@ -153,7 +151,7 @@ class JoinRelationship
             });
 
             if (!$isNew) {
-                $joinHelper->applyCallbackToJoinedRelationship($this, $relationJoinCache, $relation, $relatedModel, $relationCallback);
+                $joinHelper->applyCallbackToJoinedRelationship($this, $relationJoinCache, $relation, $relatedModel, $relationCallback, $onlyPivot);
             }
 
             return $this;
@@ -259,7 +257,7 @@ class JoinRelationship
             StaticCache::clear();
 
             try {
-                $joinHelper->changeJoins($this, function () use ($relations, $joinHelper, $callback, $joinType, $useAlias, $disableExtraConditions, $morphable) {
+                $joinHelper->changeJoins($this, function () use ($relationships, $relations, $joinHelper, $callback, $joinType, $useAlias, $disableExtraConditions, $morphable) {
                     /** @var ?Model */
                     $latestModel = null;
 
@@ -276,22 +274,16 @@ class JoinRelationship
                             $relatedModel,
                             $joinHelper->getNestedCallback($callback, $fullRelationName)
                         );
-                        $alias = $joinHelper->getAliasName($useAlias, $relation, $relationName, $relatedModel, $relationCallback);
+                        [$alias, $relationCallback, $onlyPivot] = $joinHelper->resolveCallback($useAlias, $relation, $relationName, $relatedModel, $relationCallback);
+                        if ($onlyPivot) {
+                            $joinHelper->ensureLastRelationship($relationships, $fullRelationName);
+                        }
 
-                        $aliasString = is_array($alias) ? implode('.', $alias) : $alias;
                         $useAlias = $alias ? true : $useAlias;
 
                         $relatedKey = $relation instanceof MorphTo ? $relatedModel::class : $relatedModel->getTable();
-
-                        if ($alias) {
-                            $relationJoinCache = $latestModel
-                                ? "{$aliasString}.{$relatedKey}.{$latestModel->getTable()}.{$relationName}"
-                                : "{$aliasString}.{$relatedKey}.{$relationName}";
-                        } else {
-                            $relationJoinCache = $latestModel
-                                ? "{$relatedKey}.{$latestModel->getTable()}.{$relationName}"
-                                : "{$relatedKey}.{$relationName}";
-                        }
+                        $relationKey = $latestModel ? "{$relatedKey}.{$latestModel->getTable()}.{$relationName}" : "{$relatedKey}.{$relationName}";
+                        $relationJoinCache = $joinHelper->getJoinCacheKey($this, $relationKey, $alias, $onlyPivot);
 
                         $latestModel = $relatedModel;
 
@@ -306,11 +298,12 @@ class JoinRelationship
                             $relationCallback,
                             $alias,
                             $disableExtraConditions,
-                            $morphable
+                            $morphable,
+                            $onlyPivot
                         ));
 
                         if (!$isNew) {
-                            $joinHelper->applyCallbackToJoinedRelationship($this, $relationJoinCache, $relation, $relatedModel, $relationCallback);
+                            $joinHelper->applyCallbackToJoinedRelationship($this, $relationJoinCache, $relation, $relatedModel, $relationCallback, $onlyPivot);
                         }
                     }
                 });
@@ -339,6 +332,10 @@ class JoinRelationship
             $this->joinRelationship(relationName: implode('.', $relationships), callback: $aliases, joinType: $joinType);
 
             $join = JoinsHelper::make($this->getModel())->getLatestJoin($this);
+            if ($join->onlyPivot) {
+                throw new InvalidArgumentException('Sorting by the relationship ['.implode('.', $relationships).'] needs its related table, which onlyPivot() leaves out.');
+            }
+
             $table = $join->alias ?? $join->tableName;
 
             if ($aggregation) {
@@ -509,7 +506,7 @@ class JoinRelationship
             $relatedModel = $joinHelper->getRelatedModel($relation, $morphable);
             $callback = $joinHelper->getRelationshipCallback($relation, $relationName, $relatedModel, $joinHelper->formatJoinCallback($callback));
 
-            $relation->performJoinForEloquentPowerJoins($this, 'leftPowerJoin', $callback, morphable: $morphable);
+            $joinHelper->joinForExistence($this, $relation, $relatedModel, $callback, $morphable);
             $relation->performHavingForEloquentPowerJoins($this, $operator, $count, $morphable, $boolean);
 
             return $this;
@@ -549,13 +546,15 @@ class JoinRelationship
                 $relatedModel = $joinHelper->getRelatedModel($relation, $morphable);
                 $relationCallback = $joinHelper->getRelationshipCallback($relation, $relationName, $relatedModel, $relationCallback);
 
-                $relation->performJoinForEloquentPowerJoins($this, 'leftPowerJoin', $relationCallback, morphable: $morphable);
+                if ($joinHelper->joinForExistence($this, $relation, $relatedModel, $relationCallback, $morphable)) {
+                    $joinHelper->ensureLastRelationship($relationships, implode('.', array_slice($relations, 0, $index + 1)));
+                }
 
                 if (count($relations) === ($index + 1)) {
                     $relation->performHavingForEloquentPowerJoins($this, $operator, $count, $morphable, $boolean);
                 }
 
-                // The related table is always joined last, and its model knows the alias from the callback.
+                // The related table is joined last, and its model knows the alias from the callback.
                 $latestModel = Arr::last($this->getQuery()->joins)->getModel();
             }
 

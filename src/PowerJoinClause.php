@@ -54,6 +54,11 @@ class PowerJoinClause extends JoinClause
     protected ?bool $addGlobalScopes = null;
 
     /**
+     * Whether the callback asked to join only the pivot table, or null when the relationship is not many to many.
+     */
+    public ?bool $onlyPivot = null;
+
+    /**
      * Create a new join clause instance.
      */
     public function __construct(Builder $parentQuery, $type, string $table, ?Model $model = null)
@@ -421,6 +426,20 @@ class PowerJoinClause extends JoinClause
         if (!$hasCondition) {
             $this->whereNotNull($this->getModel()->getQualifiedDeletedAtColumn());
         }
+
+        return $this;
+    }
+
+    /**
+     * Join only the pivot table of a many to many relationship. The callback is then for the pivot table.
+     */
+    public function onlyPivot(): self
+    {
+        if (is_null($this->onlyPivot)) {
+            throw new InvalidArgumentException('Only many to many relationships can use onlyPivot().');
+        }
+
+        $this->onlyPivot = true;
 
         return $this;
     }

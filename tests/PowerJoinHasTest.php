@@ -396,6 +396,20 @@ class PowerJoinHasTest extends TestCase
     }
 
     /** @test */
+    public function test_the_callback_of_a_many_to_many_relationship_runs_once_with_the_related_model()
+    {
+        $group = factory(Group::class)->create();
+        $group->posts()->attach($post = factory(Post::class)->create());
+        $ids = [$post->id, 0];
+
+        $query = Group::powerJoinWhereHas('posts', function ($join) use (&$ids) {
+            $join->where($join->getModel()->getQualifiedKeyName(), array_shift($ids));
+        });
+
+        $this->assertEquals([$group->id], $query->get()->modelKeys());
+    }
+
+    /** @test */
     public function test_power_join_has_with_or()
     {
         [$withPost, $withComment, $withNothing] = factory(User::class, 3)->create();

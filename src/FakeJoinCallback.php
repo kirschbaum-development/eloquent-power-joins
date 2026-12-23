@@ -9,6 +9,8 @@ class FakeJoinCallback extends PowerJoinClause
 {
     protected ?string $joinType = null;
 
+    public ?bool $onlyPivot = false;
+
     public function getAlias(): ?string
     {
         return $this->alias;

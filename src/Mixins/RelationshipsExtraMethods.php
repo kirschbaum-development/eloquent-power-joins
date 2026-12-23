@@ -19,6 +19,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use Kirschbaum\PowerJoins\JoinsHelper;
 use Kirschbaum\PowerJoins\PowerJoinClause;
 use Kirschbaum\PowerJoins\StaticCache;
@@ -102,15 +103,15 @@ class RelationshipsExtraMethods
      */
     public function performJoinForEloquentPowerJoins()
     {
-        return function ($builder, $joinType = 'leftJoin', $callback = null, $alias = null, bool $disableExtraConditions = false, ?string $morphable = null) {
+        return function ($builder, $joinType = 'leftJoin', $callback = null, $alias = null, bool $disableExtraConditions = false, ?string $morphable = null, bool $onlyPivot = false) {
             // A callback without a table name applies to the related table, not to the pivot table.
             if (is_callable($callback) && $this instanceof BelongsToMany) {
                 $callback = [$this->getModel()->getTable() => $callback];
             }
 
             return match (true) {
-                $this instanceof MorphToMany => $this->performJoinForEloquentPowerJoinsForMorphToMany($builder, $joinType, $callback, $alias, $disableExtraConditions),
-                $this instanceof BelongsToMany => $this->performJoinForEloquentPowerJoinsForBelongsToMany($builder, $joinType, $callback, $alias, $disableExtraConditions),
+                $this instanceof MorphToMany => $this->performJoinForEloquentPowerJoinsForMorphToMany($builder, $joinType, $callback, $alias, $disableExtraConditions, $onlyPivot),
+                $this instanceof BelongsToMany => $this->performJoinForEloquentPowerJoinsForBelongsToMany($builder, $joinType, $callback, $alias, $disableExtraConditions, $onlyPivot),
                 $this instanceof MorphOneOrMany => $this->performJoinForEloquentPowerJoinsForMorph($builder, $joinType, $callback, $alias, $disableExtraConditions),
                 $this instanceof HasMany || $this instanceof HasOne => $this->performJoinForEloquentPowerJoinsForHasMany($builder, $joinType, $callback, $alias, $disableExtraConditions),
                 $this instanceof HasManyThrough || $this instanceof HasOneThrough => $this->performJoinForEloquentPowerJoinsForHasManyThrough($builder, $joinType, $callback, $alias, $disableExtraConditions),
@@ -173,14 +174,15 @@ class RelationshipsExtraMethods
      */
     protected function performJoinForEloquentPowerJoinsForBelongsToMany()
     {
-        return function ($builder, $joinType, $callback = null, $alias = null, bool $disableExtraConditions = false) {
+        return function ($builder, $joinType, $callback = null, $alias = null, bool $disableExtraConditions = false, bool $onlyPivot = false) {
             [$alias1, $alias2] = $alias;
 
             $joinedTable = $alias1 ?: $this->getTable();
             $parentTable = $this->getParentTableOrAlias($builder, $this->parent);
 
-            $builder->{$joinType}($this->getTable(), function ($join) use ($callback, $joinedTable, $parentTable, $alias1, &$pivotJoin) {
+            $builder->{$joinType}($this->getTable(), function ($join) use ($callback, $joinedTable, $parentTable, $alias1, $onlyPivot, $disableExtraConditions, &$pivotJoin) {
                 $pivotJoin = $join;
+                $join->onlyPivot = $onlyPivot;
 
                 if ($alias1) {
                     $join->as($alias1);
@@ -192,13 +194,23 @@ class RelationshipsExtraMethods
                     "{$parentTable}.{$this->parentKey}"
                 );
 
+                if ($onlyPivot && !$disableExtraConditions) {
+                    $this->ensureNoConditionsOnRelatedTable();
+                    $this->applyExtraConditions($join);
+                }
+
                 if (is_array($callback) && isset($callback[$this->getTable()])) {
                     $join->applyCallback($callback[$this->getTable()]);
                 }
             });
 
+            if ($onlyPivot) {
+                return $this;
+            }
+
             $builder->{$joinType}($this->getModel()->getTable(), function ($join) use ($callback, $joinedTable, $alias2, $disableExtraConditions, &$pivotJoin) {
                 $joinedTable = $pivotJoin->alias ?? $joinedTable;
+                $join->onlyPivot = false;
 
                 if ($alias2) {
                     $join->as($alias2);
@@ -233,15 +245,20 @@ class RelationshipsExtraMethods
      */
     protected function performJoinForEloquentPowerJoinsForMorphToMany()
     {
-        return function ($builder, $joinType, $callback = null, $alias = null, bool $disableExtraConditions = false) {
+        return function ($builder, $joinType, $callback = null, $alias = null, bool $disableExtraConditions = false, bool $onlyPivot = false) {
             [$alias1, $alias2] = $alias;
 
             $joinedTable = $alias1 ?: $this->getTable();
             $parentTable = $this->getParentTableOrAlias($builder, $this->parent);
             $onPivot = !$disableExtraConditions && $this->hasConditionsOnlyOnTable($this->getTable());
 
-            $builder->{$joinType}($this->getTable(), function ($join) use ($callback, $joinedTable, $parentTable, $alias1, $onPivot, &$pivotJoin) {
+            if ($onlyPivot && !$disableExtraConditions) {
+                $this->ensureNoConditionsOnRelatedTable();
+            }
+
+            $builder->{$joinType}($this->getTable(), function ($join) use ($callback, $joinedTable, $parentTable, $alias1, $onPivot, $onlyPivot, &$pivotJoin) {
                 $pivotJoin = $join;
+                $join->onlyPivot = $onlyPivot;
 
                 if ($alias1) {
                     $join->as($alias1);
@@ -262,8 +279,13 @@ class RelationshipsExtraMethods
                 }
             });
 
+            if ($onlyPivot) {
+                return $this;
+            }
+
             $builder->{$joinType}($this->getModel()->getTable(), function ($join) use ($callback, $joinedTable, $alias2, $disableExtraConditions, $onPivot, &$pivotJoin) {
                 $joinedTable = $pivotJoin->alias ?? $joinedTable;
+                $join->onlyPivot = false;
 
                 if ($alias2) {
                     $join->as($alias2);
@@ -543,10 +565,10 @@ class RelationshipsExtraMethods
                 $builder->select(sprintf('%s.*', JoinsHelper::getMainTableOrAlias($builder)));
             }
 
-            // The related table is always joined last. Its alias can be different from the table name.
+            // The last join is the related table, or the pivot table with onlyPivot(). Its alias can be different from the table name.
             $join = Arr::last($builder->getQuery()->joins);
             $model = JoinsHelper::make($builder->getModel())->getRelatedModel($this, $morphable);
-            $key = $builder->getQuery()->getGrammar()->wrap(($join->alias ?? $join->tableName).'.'.$model->getKeyName());
+            $key = $builder->getQuery()->getGrammar()->wrap(($join->alias ?? $join->tableName).'.'.($join->onlyPivot ? $this->getRelatedPivotKeyName() : $model->getKeyName()));
 
             $builder
                 ->selectRaw(sprintf('count(%s) as %s_count', $key, Str::replace('.', '_', $model->getTable())))
@@ -623,6 +645,18 @@ class RelationshipsExtraMethods
                 $join->where(fn ($group) => $group->mergeWheres($wheres, $bindings));
             } else {
                 $join->mergeWheres($wheres, $bindings);
+            }
+        };
+    }
+
+    /**
+     * The conditions of the relationship definition can't use the table that onlyPivot() leaves out.
+     */
+    protected function ensureNoConditionsOnRelatedTable()
+    {
+        return function (): void {
+            if (!$this->hasConditionsOnlyOnTable($this->getTable())) {
+                throw new InvalidArgumentException("The relationship [{$this->getRelationName()}] can't use onlyPivot(), because it has conditions on the related table.");
             }
         };
     }

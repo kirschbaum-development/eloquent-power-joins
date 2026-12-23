@@ -90,6 +90,9 @@ namespace Illuminate\Database\Eloquent {
         public function onlyTrashed() {}
 
         /** @return static */
+        public function onlyPivot() {}
+
+        /** @return static */
         public function left() {}
 
         /** @return static */

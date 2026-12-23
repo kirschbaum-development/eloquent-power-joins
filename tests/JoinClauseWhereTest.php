@@ -347,6 +347,33 @@ class JoinClauseWhereTest extends TestCase
     }
 
     /** @test */
+    public function test_a_subquery_uses_the_alias_in_its_groups_havings_and_orders()
+    {
+        $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists(
+            fn ($query) => $query->from('comments')
+                ->groupBy('comments.id', 'posts.id')
+                ->having(fn ($query) => $query->having('posts.id', '>', 0))
+                ->orderBy('posts.id')
+        ));
+
+        $this->assertQueryContains('group by comments.id, p.id having (p.id > ?) order by p.id', $query->toSql());
+    }
+
+    /** @test */
+    public function test_a_raw_join_in_parentheses_keeps_the_table_name()
+    {
+        $tables = DB::raw('(posts cross join comments) as x');
+
+        $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists(fn ($query) => $query->from($tables)->where('posts.id', 1)));
+
+        $this->assertQueryContains('as x where posts.id = ?', $query->toSql());
+
+        $query = User::crossJoin($tables)->joinRelationship('posts', fn ($join) => $join->as('p')->whereColumn('posts.id', '<', 'p.id'));
+
+        $this->assertQueryContains('and posts.id < p.id', $query->toSql());
+    }
+
+    /** @test */
     public function test_a_subquery_that_only_selects_a_column_with_the_alias_of_the_join_uses_the_alias()
     {
         $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists(

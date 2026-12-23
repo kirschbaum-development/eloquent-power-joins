@@ -4,11 +4,14 @@ namespace Kirschbaum\PowerJoins;
 
 use Closure;
 use Illuminate\Contracts\Database\Query\Expression;
+use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Query\Expression as RawExpression;
 use Illuminate\Database\Query\JoinClause;
+use Illuminate\Database\Query\JoinLateralClause;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -82,7 +85,7 @@ class PowerJoinClause extends JoinClause
      * Run the callback of the join, make its conditions use the alias, and group them if they have an OR.
      *
      * @param bool $keepLeadingOr Whether a callback that starts with an OR is an alternative to the existing conditions
-     * @param ?int $joinsBeforeScopes For a global scope of the joined model, how many joins this one had before its scopes
+     * @param ?int $joinsBeforeScopes Number of joins before the first global scope ran, or null for an ordinary callback
      */
     public function applyCallback(callable $callback, bool $keepLeadingOr = true, ?int $joinsBeforeScopes = null): self
     {
@@ -103,10 +106,11 @@ class PowerJoinClause extends JoinClause
         if ($this->alias) {
             // The callback can join the table again. A global scope is written for the model, so there the table name
             // means the joined table, unless a scope joins another table with that name.
+            $queryHasTable = $this->tableIsAmbiguous || $this->joinsUseTable($this->joins ?? [], $this->tableName, includeUnclear: true);
             $tableIsAmbiguous = is_null($joinsBeforeScopes)
-                ? $this->tableIsAmbiguous || $this->joinsUseTable($this->joins ?? [], $this->tableName, includeUnclear: true)
+                ? $queryHasTable
                 : $this->joinsUseTable(array_slice($this->joins ?? [], $joinsBeforeScopes), $this->tableName, includeUnclear: false);
-            $added = array_map(fn (array $where) => $this->useAliasInCallbackCondition($where, $tableIsAmbiguous), $added);
+            $added = array_map(fn (array $where) => $this->useAliasInCallbackCondition($where, $tableIsAmbiguous, $queryHasTable), $added);
             $this->wheres = array_replace($this->wheres, $added);
         }
 
@@ -159,7 +163,16 @@ class PowerJoinClause extends JoinClause
             $prefix = $query->getConnection()->getTablePrefix();
             $sql = (string) $table->getValue($query->getGrammar());
 
-            if (is_null($alias = JoinsHelper::getRawTableAlias($sql))) {
+            // Long SQL is slow to parse.
+            if (stripos($sql, $nameWithoutSchema) === false) {
+                return false;
+            }
+
+            // On SQLite, the tables of a join in parentheses can be used outside them.
+            $isJoin = preg_match('/^\s*\((?!\s*(?:select|with|values)\b)/i', $sql);
+            $alias = $isJoin ? null : JoinsHelper::getRawTableAlias($sql);
+
+            if (is_null($alias)) {
                 return $includeUnclear && preg_match('/(?<!\w)'.preg_quote($prefix.$nameWithoutSchema, '/').'(?!\w)/i', $sql);
             }
 
@@ -184,12 +197,12 @@ class PowerJoinClause extends JoinClause
         return false;
     }
 
-    protected function useAliasInCallbackCondition(array $where, bool $tableIsAmbiguous): array
+    protected function useAliasInCallbackCondition(array $where, bool $tableIsAmbiguous, bool $queryHasTable): array
     {
         if ($where['type'] === 'Nested') {
             $where['query'] = $where['query']->clone();
             $where['query']->wheres = array_map(
-                fn (array $condition) => $this->useAliasInCallbackCondition($condition, $tableIsAmbiguous),
+                fn (array $condition) => $this->useAliasInCallbackCondition($condition, $tableIsAmbiguous, $queryHasTable),
                 $where['query']->wheres
             );
 
@@ -201,7 +214,65 @@ class PowerJoinClause extends JoinClause
             return $where;
         }
 
+        // Compiled SQL keeps the table name. When that is another table, the whole subquery keeps it too, because the
+        // subquery would compare two different rows.
+        if ($queryHasTable && isset($where['query']) && $this->hasCompiledReference($where['query'])) {
+            return $where;
+        }
+
         return $this->qualifyCondition($where, unqualified: false, isCallback: true);
+    }
+
+    /**
+     * Whether a subquery can refer to the joined table in SQL that is already compiled, such as in whereIn().
+     */
+    private function hasCompiledReference(Builder $query): bool
+    {
+        if (collect($query->unions)->contains(fn (array $union) => $this->partHasCompiledReference($union['query'], $query))) {
+            return true;
+        }
+
+        if ($this->subqueryHasOwnTable($query, includeUnclear: true)) {
+            return false;
+        }
+
+        // A lateral join is the only table that can refer to the other ones.
+        foreach ($query->joins ?? [] as $join) {
+            if (($join instanceof JoinLateralClause && $this->partHasCompiledReference($join->table, $query)) || $this->hasCompiledReference($join)) {
+                return true;
+            }
+        }
+
+        return $this->partHasCompiledReference([$query->columns, $query->groups, $query->wheres, $query->havings, $query->orders], $query);
+    }
+
+    private function partHasCompiledReference(mixed $part, Builder $query): bool
+    {
+        if (is_array($part)) {
+            // Raw conditions and orders have their SQL as a string.
+            $part = isset($part['sql']) && is_string($part['sql']) ? [new RawExpression($part['sql'])] : $part;
+
+            foreach ($part as $value) {
+                if (!is_scalar($value) && $this->partHasCompiledReference($value, $query)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if ($part instanceof Expression) {
+            $prefix = preg_quote($query->getConnection()->getTablePrefix(), '/');
+            $table = preg_quote(Str::afterLast($this->tableName, '.'), '/');
+
+            return (bool) preg_match("/(?<!\\w)(?:{$prefix})?{$table}[\"`\\]]?\\s*\\./i", (string) $part->getValue($query->getGrammar()));
+        }
+
+        return match (true) {
+            $part instanceof Builder => $this->hasCompiledReference($part),
+            $part instanceof EloquentBuilder => $this->hasCompiledReference($part->toBase()),
+            default => false,
+        };
     }
 
     /**
@@ -262,6 +333,7 @@ class PowerJoinClause extends JoinClause
             return $this;
         }
 
+        // Later scopes can refer to the tables that earlier scopes joined.
         $joinsBeforeScopes = count($this->joins ?? []);
 
         foreach ($this->model->getGlobalScopes() as $scope) {

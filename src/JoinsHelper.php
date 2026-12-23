@@ -204,7 +204,7 @@ class JoinsHelper
     public static function getRawTableAlias(string $sql): ?string
     {
         // Quoted text can have any parentheses.
-        return preg_match('/^\s*(?:[^\s,()]+|(\((?:[^()"\'`]++|\'[^\']*+\'|"[^"]*+"|`[^`]*+`|(?1))*+\)))\s+as\s+["\'\`\[]?([^\s,()"\'\`\]]+)["\'\`\]]?\s*$/i', $sql, $matches) ? $matches[2] : null;
+        return preg_match('/^\s*(?:[^\s,()]+|(\((?:[^()"\'`]++|\'[^\']*+\'|"[^"]*+"|`[^`]*+`|(?1))*+\)))\s+as\s+["\'\`\[]?([^\s,()"\'\`\]]+)["\'\`\]]?\s*+$/i', $sql, $matches) ? $matches[2] : null;
     }
 
     /**

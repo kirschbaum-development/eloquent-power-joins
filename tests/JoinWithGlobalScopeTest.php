@@ -150,10 +150,10 @@ class JoinWithGlobalScopeTest extends TestCase
         $post::addGlobalScope('subquery', $scope);
         User::resolveRelationUsing('scopedPosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
 
-        factory(User::class, 2)->create();
         foreach ([1, 2] as $id) {
-            factory(Post::class)->create(['user_id' => $id]);
-            factory(Comment::class)->create(['user_id' => $id, 'post_id' => $id]);
+            factory(User::class)->create(['id' => $id]);
+            $commented = factory(Post::class)->create(['user_id' => $id]);
+            factory(Comment::class)->create(['user_id' => $id, 'post_id' => $commented->id]);
         }
         $withoutComments = factory(Post::class)->create(['user_id' => 2]);
 
@@ -164,6 +164,43 @@ class JoinWithGlobalScopeTest extends TestCase
 
             $this->assertEquals([$withoutComments->id], $query->distinct()->pluck('p.id')->all());
         }
+    }
+
+    public static function scopesWithCompiledSubqueries(): array
+    {
+        $authors = fn ($query) => $query->from('users')->select('users.id')->whereColumn('users.id', 'posts.user_id');
+
+        return [
+            'whereIn()' => [fn ($query) => $query->whereIn('comments.user_id', $authors)],
+            'raw condition' => [fn ($query) => $query->whereRaw('comments.user_id = posts.user_id')],
+            'lateral join' => [fn ($query) => $query->joinLateral($authors(DB::query()), 'authors')->whereColumn('comments.user_id', 'authors.id')],
+        ];
+    }
+
+    /** @test */
+    #[DataProvider('scopesWithCompiledSubqueries')]
+    public function test_a_global_scope_does_not_mix_two_rows_when_a_part_of_its_subquery_is_compiled(Closure $byAuthor)
+    {
+        if ($this->dataName() === 'lateral join' && DB::getDriverName() === 'sqlite') {
+            $this->markTestSkipped('SQLite does not have lateral joins.');
+        }
+
+        $post = new class extends Post {
+            protected $table = 'posts';
+        };
+        $post::addGlobalScope('withoutAuthorComment', fn ($query) => $query->whereNotExists(
+            fn ($query) => $byAuthor($query->from('comments')->whereColumn('comments.post_id', 'posts.id'))
+        ));
+        User::resolveRelationUsing('scopedPosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
+
+        foreach (factory(Post::class, 2)->create() as $commented) {
+            factory(Comment::class)->create(['user_id' => $commented->user_id, 'post_id' => $commented->id]);
+        }
+
+        $query = User::crossJoin('posts')->joinRelationship('scopedPosts', fn ($join) => $join->as('p')->withGlobalScopes());
+
+        $this->assertEmpty($post->newQuery()->pluck('id'));
+        $this->assertEmpty($query->pluck('p.id'));
     }
 
     /** @test */

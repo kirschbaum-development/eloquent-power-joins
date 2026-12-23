@@ -117,6 +117,7 @@ class JoinsHelper
             // Ensure the model of the cloned query is unique to the query.
             $query->setModel($model = new $originalModel());
             $model->mergeCasts($originalModel->getCasts());
+            static::$modelQueryDictionary[$model] = WeakReference::create($query);
 
             // Restore the original from clause if it was set
             if ($originalFrom) {

@@ -239,8 +239,6 @@ class OrderByTest extends TestCase
     /** @test */
     public function test_order_by_aggregation_quotes_the_column()
     {
-        factory(Post::class)->create();
-
         $this->assertStringContainsString('COUNT("posts"."id), (select 1")', User::orderByPowerJoinsCount('posts.id), (select 1')->toSql());
 
         // Without the quotes this is a valid query, that returns the names of all users.

@@ -316,7 +316,7 @@ Post::orderByPowerJoinsMin('comments.votes');
 Post::orderByPowerJoinsMax('comments.votes');
 ```
 
-For another aggregation, pass the name of the function to `orderByPowerJoins`. Anything else, such as an SQL expression, throws an `InvalidArgumentException`.
+For another aggregation, pass the name of the function to `orderByPowerJoins`. It can include a schema (`my_schema.my_function`). A name starts with a letter or underscore and has only letters, digits and underscores. An empty value means no aggregation. Anything else, such as an SQL expression, throws an `InvalidArgumentException`.
 
 ```php
 Post::orderByPowerJoins('comments.votes', 'desc', 'STDDEV');

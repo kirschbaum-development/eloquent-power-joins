@@ -4,7 +4,6 @@ namespace Kirschbaum\PowerJoins;
 
 use Closure;
 use Illuminate\Contracts\Database\Query\Expression;
-use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
@@ -230,8 +229,10 @@ class PowerJoinClause extends JoinClause
     {
         // The joins of a query are part of it, so they don't have to be checked again for its own tables.
         if (!$query instanceof JoinClause) {
-            if ($this->partHasCompiledReference(array_column($query->unions ?? [], 'query'), $query)) {
-                return true;
+            foreach ($query->unions ?? [] as ['query' => $union]) {
+                if ($this->hasCompiledReference($union instanceof Builder ? $union : $union->toBase())) {
+                    return true;
+                }
             }
 
             if ($this->subqueryHasOwnTable($query, includeUnclear: true)) {
@@ -242,6 +243,7 @@ class PowerJoinClause extends JoinClause
         return $this->partHasCompiledReference([
             $query instanceof JoinClause ? $query->table : $query->from,
             $query->joins,
+            $query->distinct,
             $query->columns,
             $query->wheres,
             $query->groups,
@@ -252,8 +254,8 @@ class PowerJoinClause extends JoinClause
 
     private function partHasCompiledReference(mixed $part, Builder $query): bool
     {
-        if ($part instanceof Builder || $part instanceof EloquentBuilder) {
-            return $this->hasCompiledReference($part instanceof Builder ? $part : $part->toBase());
+        if ($part instanceof Builder) {
+            return $this->hasCompiledReference($part);
         }
 
         $sql = match (true) {
@@ -446,13 +448,14 @@ class PowerJoinClause extends JoinClause
 
     private function useAliasInQuery(Builder $query, bool $isCallback): void
     {
-        // The columns of a subquery without a table belong to the table of the subquery.
+        // Leave unqualified columns alone, they can belong to the subquery.
         foreach (['wheres', 'havings'] as $conditions) {
             $query->{$conditions} = $this->qualifyConditions($query->{$conditions}, unqualified: false, isCallback: $isCallback);
         }
 
-        foreach (['columns', 'groups'] as $columns) {
-            $query->{$columns} = is_null($query->{$columns}) ? null : array_map($this->replaceTableWithAlias(...), $query->{$columns});
+        // On PostgreSQL, distinct() can have columns.
+        foreach (['distinct', 'columns', 'groups'] as $columns) {
+            $query->{$columns} = is_array($query->{$columns}) ? array_map($this->replaceTableWithAlias(...), $query->{$columns}) : $query->{$columns};
         }
 
         foreach ($query->orders ?? [] as $index => $order) {

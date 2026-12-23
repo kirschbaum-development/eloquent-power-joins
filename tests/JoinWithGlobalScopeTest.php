@@ -140,6 +140,9 @@ class JoinWithGlobalScopeTest extends TestCase
             'derived table' => [fn ($query) => $query->whereExists(
                 fn ($query) => $query->fromSub(DB::table('posts')->selectRaw('max(id) as id'), 'latest')->whereColumn('latest.id', 'posts.id')
             )],
+            'distinct on' => [fn ($query) => $query->whereNotExists(
+                fn ($query) => $query->from('comments')->distinct('posts.id')->orderBy('posts.id')->whereColumn('comments.post_id', 'posts.id')
+            )],
         ];
     }
 
@@ -147,6 +150,10 @@ class JoinWithGlobalScopeTest extends TestCase
     #[DataProvider('scopesWithSubqueries')]
     public function test_global_scopes_with_subqueries_filter_the_same_rows_as_in_the_model(Closure $scope)
     {
+        if ($this->dataName() === 'distinct on' && DB::getDriverName() !== 'pgsql') {
+            $this->markTestSkipped('Only PostgreSQL has DISTINCT ON.');
+        }
+
         $post = new class extends Post {
             protected $table = 'posts';
         };
@@ -179,6 +186,12 @@ class JoinWithGlobalScopeTest extends TestCase
             'joinSub()' => [fn ($query) => $query->joinSub($authors(DB::query()), 'authors', 'authors.id', '=', 'comments.user_id')],
             'raw condition' => [fn ($query) => $query->whereRaw('comments.user_id = posts.user_id')],
             'lateral join' => [fn ($query) => $query->joinLateral($authors(DB::query()), 'authors')->whereColumn('comments.user_id', 'authors.id')],
+            'union with a relationship' => [fn ($query) => $query->select('comments.id')->where('comments.user_id', User::min('id'))->unionAll(
+                User::find(User::max('id'))->comments()->select('comments.id')->whereIn(
+                    'comments.post_id',
+                    fn ($query) => $query->from('posts as other')->select('other.id')->whereColumn('other.id', 'posts.id')
+                )
+            )],
         ];
     }
 

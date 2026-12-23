@@ -380,6 +380,19 @@ class PowerJoinHasTest extends TestCase
         $callback = ['imageable' => fn ($join) => $join->as('p')->whereNotIn('p.id', Post::joinRelationship('user.groups')->select('posts.id'))];
         $this->assertEquals([$postImage->id], $has(Image::class, 'imageable.user', Post::class, $callback));
         $this->assertEquals([$postImage->id], Image::joinRelationship('imageable.user', $callback, morphable: Post::class)->get()->modelKeys());
+
+        // Also when it fails.
+        $callback = ['imageable' => function ($join) {
+            $join->as('p');
+
+            try {
+                User::joinRelationship('posts.comments', ['comments' => fn ($join) => $join->missingScope()]);
+                $this->fail('The scope should not exist.');
+            } catch (InvalidArgumentException) {
+            }
+        }];
+        $this->assertEquals([$postImage->id], $has(Image::class, 'imageable.user', Post::class, $callback));
+        $this->assertEquals([$postImage->id], Image::joinRelationship('imageable.user', $callback, morphable: Post::class)->get()->modelKeys());
     }
 
     /** @test */

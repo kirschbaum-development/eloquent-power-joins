@@ -316,23 +316,29 @@ class JoinsHelper
         $onlyPivot = false;
 
         foreach ($this->getJoinedTables($relation, $relatedModel) as $table) {
-            $fakeJoinCallback = new FakeJoinCallback($relation->getBaseQuery(), 'inner', $table);
+            if (!isset($callbacks[$table])) {
+                $aliases[] = null;
 
-            if ($tableCallback = $callbacks[$table] ?? null) {
-                $tableCallback($fakeJoinCallback);
+                continue;
             }
 
+            $callbacks[$table]($fakeJoinCallback = new FakeJoinCallback($relation->getBaseQuery(), 'inner', $table));
             $aliases[] = $fakeJoinCallback->getAlias();
             $onlyPivot = $onlyPivot || ($relation instanceof BelongsToMany && $fakeJoinCallback->onlyPivot);
         }
 
         if ($onlyPivot) {
-            $aliases = [$aliases[1] ?? $aliases[0], null];
+            $aliases = [$aliases[1] ?? $aliases[0]];
             $callback = $this->moveCallbacksToPivot($relation, $callbacks);
         }
 
-        foreach ($useAlias ? Arr::wrap($this->generateAliasForRelationship($relation, $relationName)) : [] as $index => $alias) {
-            $aliases[$index] ??= $alias;
+        $generated = $useAlias ? Arr::wrap($this->generateAliasForRelationship($relation, $relationName)) : [];
+        foreach ($aliases as $index => $alias) {
+            $aliases[$index] ??= $generated[$index] ?? null;
+        }
+
+        if ($onlyPivot) {
+            $aliases[] = null;
         }
 
         if (count($aliases) === 1) {
@@ -388,6 +394,45 @@ class JoinsHelper
     }
 
     /**
+     * Get the cache key of a joined relationship. With onlyPivot(), in the new join or in the existing one,
+     * the same alias of the pivot table means the same join, whatever the alias of the related table is.
+     */
+    public function getJoinCacheKey(Builder $builder, string $relationKey, string|array|null $alias, bool $onlyPivot): string
+    {
+        [$pivotAlias, $relatedAlias] = Arr::wrap($alias) + [null, null];
+        $pivotKey = "{$relationKey}|{$pivotAlias}.";
+
+        foreach ($this->joinRelationshipCache[$builder->getModel()] ?? [] as $joinedKey => $joined) {
+            if (Str::startsWith($joinedKey, $pivotKey) && ($onlyPivot || $builder->getQuery()->joins[Arr::last($joined['joins'])]->onlyPivot)) {
+                return $joinedKey;
+            }
+        }
+
+        return $pivotKey.$relatedAlias;
+    }
+
+    /**
+     * Change the joins of the query, or none of them if the change fails.
+     */
+    public function changeJoins(Builder $builder, Closure $change): void
+    {
+        $query = $builder->getQuery();
+        $joins = $query->joins;
+        $bindings = $query->bindings['join'];
+        $cache = $this->joinRelationshipCache[$builder->getModel()] ?? [];
+
+        try {
+            $change();
+        } catch (Throwable $exception) {
+            $query->joins = $joins;
+            $query->bindings['join'] = $bindings;
+            $this->joinRelationshipCache[$builder->getModel()] = $cache;
+
+            throw $exception;
+        }
+    }
+
+    /**
      * Run the join, unless the relationship was already joined. If the join fails, the query doesn't change.
      *
      * @return bool Whether the relationship was joined now
@@ -399,22 +444,15 @@ class JoinsHelper
         $isNew = !isset($this->joinRelationshipCache[$model][$relation]);
 
         if ($isNew) {
-            $joins = $query->joins;
-            $bindings = $query->bindings['join'];
+            $joins = $query->joins ?? [];
+            $offset = count($query->bindings['join']);
 
-            try {
-                $join();
-            } catch (Throwable $exception) {
-                $query->joins = $joins;
-                $query->bindings['join'] = $bindings;
-
-                throw $exception;
-            }
+            $this->changeJoins($builder, $join);
 
             $this->joinRelationshipCache[$model] ??= [];
             $this->joinRelationshipCache[$model][$relation] = [
-                'joins' => array_keys(array_diff_key($query->joins, $joins ?? [])),
-                'offset' => count($bindings),
+                'joins' => array_keys(array_diff_key($query->joins, $joins)),
+                'offset' => $offset,
             ];
         }
 
@@ -432,7 +470,7 @@ class JoinsHelper
         $joins = $query->joins;
 
         if (!$onlyPivot && $this->getLatestJoin($builder)->onlyPivot) {
-            throw new InvalidArgumentException("The relationship [{$relation->getRelationName()}] was already joined with onlyPivot(). Use an alias to join it again with its related table.");
+            throw new InvalidArgumentException("The relationship [{$relation->getRelationName()}] was already joined with onlyPivot(). Use another alias for the pivot table to join it again with its related table.");
         }
 
         if (!$callback) {
@@ -445,7 +483,7 @@ class JoinsHelper
         $offset = $cache[$cacheKey]['offset'];
 
         foreach ($cache[$cacheKey]['joins'] as $position) {
-            $length = count($joins[$position]->getBindings());
+            $length = $newLength = count($joins[$position]->getBindings());
 
             if ($joinCallback = $callback[$joins[$position]->tableName] ?? null) {
                 // Cloned queries share the join.
@@ -455,10 +493,12 @@ class JoinsHelper
                     keepLeadingOr: !method_exists($relation, 'isOneOfMany') || !$relation->isOneOfMany()
                 );
 
-                array_splice($bindings, $offset, $length, $joins[$position]->getBindings());
+                $newBindings = $joins[$position]->getBindings();
+                $newLength = count($newBindings);
+                array_splice($bindings, $offset, $length, $newBindings);
             }
 
-            $offset += count($joins[$position]->getBindings());
+            $offset += $newLength;
         }
 
         // The bindings of the next joins have moved.

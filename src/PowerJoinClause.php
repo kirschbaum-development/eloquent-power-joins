@@ -136,7 +136,7 @@ class PowerJoinClause extends JoinClause
     }
 
     /**
-     * Whether the name or the alias at the end of a table expression is the name of the joined table.
+     * Whether a table expression has a table or an alias with the name of the joined table.
      */
     private function isNamedAsTable(mixed $table, Builder $query): bool
     {
@@ -146,9 +146,12 @@ class PowerJoinClause extends JoinClause
             // Raw SQL already has the table prefix, and the columns get it later.
             $name = $query->getConnection()->getTablePrefix().$name;
             $table = (string) $table->getValue($query->getGrammar());
+            // The tables inside parentheses are not visible outside of them.
+            $table = preg_replace('/\((?:[^()]++|(?R))*+\)/', ' ', $table) ?? $table;
         }
 
-        return is_string($table) && preg_match('/(?:^|[\s.,"\'`\[])'.preg_quote($name, '/').'["\'`\]]?\s*$/', $table) === 1;
+        // A table with an alias can't be used by its own name.
+        return is_string($table) && preg_match('/(?:^|[\s.,"\'`\[])'.preg_quote($name, '/').'["\'`\]]?+(?![\w.-]|\s+as\s)/i', $table) === 1;
     }
 
     protected function useAliasInCallbackCondition(array $where): array

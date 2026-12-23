@@ -1384,22 +1384,6 @@ class JoinRelationshipTest extends TestCase
     }
 
     /** @test */
-    public function test_a_failed_join_can_be_repeated()
-    {
-        $post = factory(Post::class)->create();
-        factory(User::class)->create();
-        $query = User::query();
-
-        try {
-            $query->joinRelationship('posts', fn ($join) => $join->missingScope());
-            $this->fail('The scope should not exist.');
-        } catch (InvalidArgumentException) {
-        }
-
-        $this->assertEquals([$post->user_id], $query->joinRelationship('posts')->get()->modelKeys());
-    }
-
-    /** @test */
     public function test_a_failed_callback_does_not_change_the_query()
     {
         $post = factory(Post::class)->state('published')->create();
@@ -1481,5 +1465,21 @@ class JoinRelationshipTest extends TestCase
 
         $this->assertEquals([$groups[0]->id], Group::joinRelationship('recentPosts', $callback)->get()->modelKeys());
         $this->assertEquals([$groups[0]->id], Group::powerJoinWhereHas('recentPosts', $callback)->get()->modelKeys());
+    }
+
+    /** @test */
+    public function test_a_failed_join_can_be_repeated()
+    {
+        $post = factory(Post::class)->create();
+        factory(User::class)->create();
+        $query = User::query();
+
+        try {
+            $query->joinRelationship('posts', fn ($join) => $join->missingScope());
+            $this->fail('The scope should not exist.');
+        } catch (InvalidArgumentException) {
+        }
+
+        $this->assertEquals([$post->user_id], $query->joinRelationship('posts')->get()->modelKeys());
     }
 }

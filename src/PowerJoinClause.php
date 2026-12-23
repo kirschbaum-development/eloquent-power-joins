@@ -492,9 +492,8 @@ class PowerJoinClause extends JoinClause
 
     private function replaceTableWithAlias(mixed $column): mixed
     {
-        // Table names are case-insensitive on SQLite.
-        return is_string($column) && stripos($column, "{$this->tableName}.") === 0
-            ? $this->alias.substr($column, strlen($this->tableName))
+        return is_string($column) && Str::startsWith($column, "{$this->tableName}.")
+            ? Str::replaceFirst($this->tableName, $this->alias, $column)
             : $column;
     }
 

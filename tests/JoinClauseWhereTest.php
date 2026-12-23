@@ -360,6 +360,14 @@ class JoinClauseWhereTest extends TestCase
     }
 
     /** @test */
+    public function test_a_relationship_with_its_own_table_keeps_a_main_alias_that_only_differs_in_case()
+    {
+        $query = Category::from('categories as Categories')->joinRelationship('parent', 'p');
+
+        $this->assertQueryContains('on Categories.parent_id = p.id', $query->toSql());
+    }
+
+    /** @test */
     public function test_a_raw_join_in_parentheses_keeps_the_table_name()
     {
         $tables = DB::raw('(posts cross join comments) as x');

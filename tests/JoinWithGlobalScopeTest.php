@@ -131,10 +131,8 @@ class JoinWithGlobalScopeTest extends TestCase
             'union' => [fn ($query) => $query->whereNotExists(
                 fn ($query) => $comments($query, 1)->unionAll($comments(DB::query(), 2))
             )],
-            'table name in another case' => [fn ($query) => $query->whereNotExists(
-                fn ($query) => $query->from('comments')
-                    ->whereColumn('comments.post_id', 'posts.id')
-                    ->whereColumn('comments.user_id', DB::getDriverName() === 'sqlite' ? 'POSTS.user_id' : 'posts.user_id')
+            'raw condition without the table name' => [fn ($query) => $query->whereNotExists(
+                fn ($query) => $query->from('comments')->whereColumn('comments.post_id', 'posts.id')->whereRaw('comments.id > 0')
             )],
             'selected column' => [fn ($query) => $query->whereNotExists(
                 fn ($query) => $query->from('comments')->where('comments.post_id', fn ($query) => $query->select('posts.id'))

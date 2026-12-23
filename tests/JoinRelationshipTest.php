@@ -1452,6 +1452,10 @@ class JoinRelationshipTest extends TestCase
 
             $this->assertEquals($ids, $query->orderBy('users.id')->get()->modelKeys());
         }
+
+        $query = $model->newQuery()->joinNestedRelationship('posts.comments', joinType: 'leftJoin');
+
+        $this->assertEquals([$other->id], $query->whereNull('comments.id')->get()->modelKeys());
     }
 
     /** @test */

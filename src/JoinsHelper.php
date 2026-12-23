@@ -15,6 +15,7 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Throwable;
 use WeakMap;
+use WeakReference;
 
 class JoinsHelper
 {
@@ -25,8 +26,10 @@ class JoinsHelper
      * This is used to determine if a query is a clone of another
      * query and therefore if we should refresh the model in it.
      *
-     * The keys are the model objects, and the value is the spl
-     * object ID of the associated Eloquent builder instance.
+     * The keys are the model objects, and the value is a reference to the
+     * associated Eloquent builder. PHP can reuse the ID of a freed object.
+     *
+     * @var WeakMap<Model, WeakReference<Builder>>
      */
     public static WeakMap $modelQueryDictionary;
 
@@ -82,11 +85,9 @@ class JoinsHelper
 
         $originalModel = $query->getModel();
 
-        $querySplObjectId = spl_object_id($query);
-
         if (
             isset(static::$modelQueryDictionary[$originalModel])
-            && static::$modelQueryDictionary[$originalModel] !== $querySplObjectId
+            && static::$modelQueryDictionary[$originalModel]->get() !== $query
         ) {
             // If the model is already associated with another query, we need to clone the model.
             // This can happen if a certain query, *before having interacted with the library
@@ -103,10 +104,10 @@ class JoinsHelper
                 $query->getQuery()->from = $originalFrom;
             }
 
-            // Link the Spl Object ID of the query to the new model...
-            static::$modelQueryDictionary[$model] = $querySplObjectId;
+            // Link the query to the new model...
+            static::$modelQueryDictionary[$model] = WeakReference::create($query);
         } else {
-            static::$modelQueryDictionary[$originalModel] = $querySplObjectId;
+            static::$modelQueryDictionary[$originalModel] = WeakReference::create($query);
         }
 
         $query->onClone(static function (Builder $query) {

@@ -472,6 +472,37 @@ class JoinClauseWhereTest extends TestCase
     }
 
     /** @test */
+    public function test_soft_delete_methods_keep_the_conditions_of_a_local_scope()
+    {
+        $post = new class extends Post {
+            protected $table = 'posts';
+
+            public function scopeVisible($query): void
+            {
+                $query->whereNull('posts.deleted_at')->orWhere('posts.published', true);
+            }
+        };
+        User::resolveRelationUsing('visiblePosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
+
+        foreach ([null, now()] as $deletedAt) {
+            factory(Post::class)->create(['published' => true, 'deleted_at' => $deletedAt]);
+            factory(Post::class)->create(['published' => false, 'deleted_at' => $deletedAt]);
+        }
+
+        foreach ([
+            fn ($query) => $query->visible()->withTrashed(),
+            fn ($query) => $query->visible()->onlyTrashed(),
+            fn ($query) => $query->scopes('visible')->withTrashed(),
+            fn ($query) => $query->scopes('visible')->onlyTrashed(),
+            fn ($query) => $query->where('posts.id', '>', 0)->orWhere('posts.id', 0)->visible()->published()->withTrashed(),
+        ] as $callback) {
+            $expected = $callback($post->newQuery())->orderBy('posts.id')->pluck('posts.id')->all();
+
+            $this->assertEquals($expected, User::joinRelationship('visiblePosts', $callback)->orderBy('posts.id')->pluck('posts.id')->all());
+        }
+    }
+
+    /** @test */
     public function test_with_trashed_after_a_local_scope_removes_the_grouped_conditions()
     {
         $query = User::joinRelationship('posts', fn ($join) => $join

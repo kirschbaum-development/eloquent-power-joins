@@ -325,6 +325,22 @@ class JoinsHelper
     }
 
     /**
+     * The operator and the boolean of powerJoinHas() are added to the query as raw SQL, so only known ones are accepted.
+     */
+    public static function ensureValidComparison(Builder $builder, string $operator, string $boolean): void
+    {
+        $query = $builder->getQuery();
+
+        if (!in_array(strtolower($operator), [...$query->operators, ...$query->getGrammar()->getOperators()], true)) {
+            throw new InvalidArgumentException("The operator [{$operator}] is not supported.");
+        }
+
+        if (!in_array(strtolower($boolean), ['and', 'or', 'and not', 'or not'], true)) {
+            throw new InvalidArgumentException("The boolean [{$boolean}] is not supported. Use 'and', 'or', 'and not' or 'or not'.");
+        }
+    }
+
+    /**
      * Run the callback before the join, to know its aliases and if it uses onlyPivot().
      *
      * Returns the alias (an array of aliases when the relationship joins two tables),

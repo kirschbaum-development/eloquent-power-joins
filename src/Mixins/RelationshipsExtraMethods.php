@@ -561,6 +561,8 @@ class RelationshipsExtraMethods
     public function performHavingForEloquentPowerJoins()
     {
         return function ($builder, $operator, $count, ?string $morphable = null, string $boolean = 'and') {
+            JoinsHelper::ensureValidComparison($builder, $operator, $boolean);
+
             if (is_null($builder->getSelect())) {
                 $builder->select(sprintf('%s.*', JoinsHelper::getMainTableOrAlias($builder)));
             }

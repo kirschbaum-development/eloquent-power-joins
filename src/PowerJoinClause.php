@@ -112,7 +112,7 @@ class PowerJoinClause extends JoinClause
             $added = array_map(fn (array $where) => $this->useAliasInCallbackCondition($where, $tableIsAmbiguous, $queryHasTable), $added);
         }
 
-        // withTrashed() and onlyTrashed() only change the condition of the relationship, as on the model.
+        // withTrashed() and onlyTrashed() in a later callback don't change the conditions of this one.
         $added = array_map(fn (array $where) => ['isFromCallback' => true] + $where, $added);
         $this->wheres = [...$existing, ...$added];
 
@@ -179,12 +179,18 @@ class PowerJoinClause extends JoinClause
         $this->wheres = [];
 
         try {
-            return $scope() ?? $this;
+            $result = $scope() ?? $this;
         } finally {
             $added = $this->wheres;
             $existing = array_pop($this->outerConditions);
-            $this->wheres = $added ? [...$this->groupIfOr($existing), ...$this->groupIfOr($added)] : $existing;
+            $this->wheres = [...$existing, ...$added];
         }
+
+        if ($added) {
+            $this->wheres = [...$this->groupIfOr($existing), ...$this->groupIfOr($added)];
+        }
+
+        return $result;
     }
 
     /**
@@ -676,7 +682,7 @@ class PowerJoinClause extends JoinClause
     }
 
     /**
-     * Remove the soft delete condition in case the model implements soft deletes.
+     * Only join the soft deleted rows in case the model implements soft deletes.
      */
     public function onlyTrashed(): self
     {
@@ -696,6 +702,11 @@ class PowerJoinClause extends JoinClause
 
         if (!$hasCondition) {
             $this->whereNotNull($this->getModel()->getQualifiedDeletedAtColumn());
+
+            // An OR in the callback can't bypass it there.
+            if ($this->outerConditions) {
+                $this->outerConditions[0][] = array_pop($this->wheres);
+            }
         }
 
         return $this;

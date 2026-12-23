@@ -427,6 +427,8 @@ class JoinClauseWhereTest extends TestCase
 
             public function scopeFailing($query): void
             {
+                $query->where('posts.published', true);
+
                 throw new RuntimeException();
             }
 
@@ -488,7 +490,7 @@ class JoinClauseWhereTest extends TestCase
                 };
             }
 
-            public function scopeAOrPublishedB(Builder $query): void
+            public function scopePublishedBOrA(Builder $query): void
             {
                 $query->where('posts.title', 'b')->orWhere('posts.title', 'a')->published();
             }
@@ -502,7 +504,7 @@ class JoinClauseWhereTest extends TestCase
 
         foreach ([
             'builder method' => fn ($query) => $query->publishedAOrB(),
-            'scope run by scopes()' => fn ($query) => $query->scopes('aOrPublishedB'),
+            'scope run by scopes()' => fn ($query) => $query->scopes('publishedBOrA'),
             'call after scopes()' => fn ($query) => $query->scopes('published')->where('posts.title', 'a')->orWhere('posts.title', 'b')->published(),
         ] as $case => $callback) {
             $expected = $callback($post->newQuery())->orderBy('posts.id')->pluck('posts.id')->all();

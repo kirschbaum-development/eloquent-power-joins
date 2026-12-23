@@ -1502,6 +1502,23 @@ class JoinRelationshipTest extends TestCase
         $this->assertEquals([$deleted->id], $ids(fn ($join) => $join->onlyTrashed()));
         $this->assertEquals([$post->id, $deleted->id], $ids(fn ($join) => $join->withTrashed()));
         $this->assertEquals([$post->id], $query->pluck('posts.id')->all());
+
+        $query->joinRelationship('posts', fn ($join) => $join->withTrashed());
+
+        $this->assertEquals([$deleted->id], $ids(fn ($join) => $join->where('posts.id', $post->id)->orWhere('posts.id', $deleted->id)->onlyTrashed()));
+        $this->assertEquals([$deleted->id], $ids(fn ($join) => $join->whereNull('posts.deleted_at')->orWhere('posts.id', '>', 0)->onlyTrashed()));
+    }
+
+    /** @test */
+    public function test_a_second_callback_keeps_the_soft_delete_condition_of_the_first_one()
+    {
+        [$post, $deleted] = factory(Post::class, 2)->create();
+        $deleted->delete();
+
+        $query = User::joinRelationship('posts', fn ($join) => $join->whereNull('posts.deleted_at'))
+            ->joinRelationship('posts', fn ($join) => $join->withTrashed());
+
+        $this->assertEquals([$post->id], $query->pluck('posts.id')->all());
     }
 
     /** @test */

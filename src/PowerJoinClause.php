@@ -82,12 +82,11 @@ class PowerJoinClause extends JoinClause
      * Run the callback of the join, make its conditions use the alias, and group them if they have an OR.
      *
      * @param bool $keepLeadingOr Whether a callback that starts with an OR is an alternative to the existing conditions
-     * @param bool $isGlobalScope Whether the callback applies a global scope of the joined model
+     * @param ?int $joinsBeforeScopes For a global scope of the joined model, how many joins this one had before its scopes
      */
-    public function applyCallback(callable $callback, bool $keepLeadingOr = true, bool $isGlobalScope = false): self
+    public function applyCallback(callable $callback, bool $keepLeadingOr = true, ?int $joinsBeforeScopes = null): self
     {
         $original = $this->wheres;
-        $joinCount = count($this->joins ?? []);
         $this->conditionsWithAlias = $this->alias ? $original : [];
         $this->addGlobalScopes = false;
 
@@ -103,10 +102,10 @@ class PowerJoinClause extends JoinClause
 
         if ($this->alias) {
             // The callback can join the table again. A global scope is written for the model, so there the table name
-            // means the joined table, unless the scope itself joins another table with that name.
-            $tableIsAmbiguous = $isGlobalScope
-                ? $this->joinsUseTable(array_slice($this->joins ?? [], $joinCount), $this->tableName, includeUnclear: false)
-                : $this->tableIsAmbiguous || $this->joinsUseTable($this->joins ?? [], $this->tableName, includeUnclear: true);
+            // means the joined table, unless a scope joins another table with that name.
+            $tableIsAmbiguous = is_null($joinsBeforeScopes)
+                ? $this->tableIsAmbiguous || $this->joinsUseTable($this->joins ?? [], $this->tableName, includeUnclear: true)
+                : $this->joinsUseTable(array_slice($this->joins ?? [], $joinsBeforeScopes), $this->tableName, includeUnclear: false);
             $added = array_map(fn (array $where) => $this->useAliasInCallbackCondition($where, $tableIsAmbiguous), $added);
             $this->wheres = array_replace($this->wheres, $added);
         }
@@ -144,7 +143,7 @@ class PowerJoinClause extends JoinClause
     /**
      * Whether the query has a table or an alias with the name.
      *
-     * @param bool $includeUnclear Whether a possible use counts too: raw SQL that has the name, or the name without its schema
+     * @param bool $includeUnclear Whether a possible use counts too: the name in raw SQL without a clear alias, or without its schema
      */
     private function queryUsesTable(Builder $query, string $name, bool $includeUnclear): bool
     {
@@ -158,11 +157,15 @@ class PowerJoinClause extends JoinClause
         if ($table instanceof Expression) {
             // Raw SQL already has the table prefix, and can quote the schema and the table separately.
             $prefix = $query->getConnection()->getTablePrefix();
-            $pattern = $includeUnclear
-                ? '/(?<!\w)'.preg_quote($prefix.$nameWithoutSchema, '/').'(?!\w)/i'
-                : '/\sas\s+["`\[]?'.preg_quote($prefix.$name, '/').'["`\]]?\s*$/i';
+            $sql = (string) $table->getValue($query->getGrammar());
 
-            return (bool) preg_match($pattern, (string) $table->getValue($query->getGrammar()));
+            if (is_null($alias = JoinsHelper::getRawTableAlias($sql))) {
+                return $includeUnclear && preg_match('/(?<!\w)'.preg_quote($prefix.$nameWithoutSchema, '/').'(?!\w)/i', $sql);
+            }
+
+            // Only the alias can be used outside the raw table.
+            return strcasecmp($alias, $prefix.$name) === 0
+                || ($includeUnclear && strcasecmp($alias, $prefix.$nameWithoutSchema) === 0);
         }
 
         // A table with an alias can't be used by its own name.
@@ -207,7 +210,7 @@ class PowerJoinClause extends JoinClause
     private function subqueryHasOwnTable(Builder $query, bool $includeUnclear): bool
     {
         return $this->queryUsesTable($query, $this->tableName, $includeUnclear)
-            || ($this->alias && $this->queryUsesTable($query, $this->alias, includeUnclear: false));
+            || $this->queryUsesTable($query, $this->alias, includeUnclear: false);
     }
 
     /**
@@ -259,6 +262,8 @@ class PowerJoinClause extends JoinClause
             return $this;
         }
 
+        $joinsBeforeScopes = count($this->joins ?? []);
+
         foreach ($this->model->getGlobalScopes() as $scope) {
             if ($scope instanceof SoftDeletingScope) {
                 continue;
@@ -267,7 +272,7 @@ class PowerJoinClause extends JoinClause
             $this->applyCallback(
                 fn () => $scope instanceof Closure ? $scope->call($this, $this) : (new $scope())->apply($this, $this->model),
                 keepLeadingOr: false,
-                isGlobalScope: true
+                joinsBeforeScopes: $joinsBeforeScopes
             );
         }
 
@@ -297,9 +302,9 @@ class PowerJoinClause extends JoinClause
     /**
      * Qualify the columns of a condition by the alias or the table of the joined model, raw SQL is kept as it is.
      *
-     * When the raw tables of a subquery have the table name, but not as their alias, it is not clear which table a
-     * column belongs to. Then the conditions of a relationship use the alias, and the conditions of a callback keep
-     * the name they were given.
+     * When a subquery has the table name in raw SQL without a clear alias, it is not clear which table a column belongs
+     * to. Then the conditions of a relationship use the alias, and the conditions of a callback keep the name they
+     * were given.
      */
     public function qualifyCondition(array $where, bool $unqualified = true, bool $isCallback = false): array
     {
@@ -321,16 +326,69 @@ class PowerJoinClause extends JoinClause
             $where['values'] = array_map($qualify, $where['values']);
         }
 
-        // The columns of a subquery without a table belong to the table of the subquery.
-        if ($where['type'] === 'Nested' || (isset($where['query']) && !$this->subqueryHasOwnTable($where['query'], includeUnclear: $isCallback))) {
+        if ($where['type'] === 'Nested') {
             $where['query'] = $where['query']->clone();
-            $where['query']->wheres = array_map(
-                fn (array $condition) => $this->qualifyCondition($condition, $unqualified && $where['type'] === 'Nested', $isCallback),
-                $where['query']->wheres
-            );
+            foreach (['wheres', 'havings'] as $conditions) {
+                $where['query']->{$conditions} = $this->qualifyConditions($where['query']->{$conditions}, $unqualified, $isCallback);
+            }
+        } elseif (isset($where['query'])) {
+            $where['query'] = $this->qualifySubquery($where['query'], $isCallback);
         }
 
         return $where;
+    }
+
+    private function qualifyConditions(?array $conditions, bool $unqualified, bool $isCallback): ?array
+    {
+        return is_null($conditions)
+            ? null
+            : array_map(fn (array $condition) => $this->qualifyCondition($condition, $unqualified, $isCallback), $conditions);
+    }
+
+    /**
+     * Use the alias in every part of a subquery that can refer to the joined table, so all of them mean the same row.
+     */
+    private function qualifySubquery(Builder $query, bool $isCallback): Builder
+    {
+        if (!$this->alias) {
+            return $query;
+        }
+
+        $query = $query->clone();
+
+        // Each query of a union has its own tables.
+        foreach ($query->unions ?? [] as $index => ['query' => $union]) {
+            $query->unions[$index]['query'] = $this->qualifySubquery($union instanceof Builder ? $union : $union->toBase(), $isCallback);
+        }
+
+        if (!$this->subqueryHasOwnTable($query, includeUnclear: $isCallback)) {
+            $this->useAliasInQuery($query, $isCallback);
+        }
+
+        return $query;
+    }
+
+    private function useAliasInQuery(Builder $query, bool $isCallback): void
+    {
+        // The columns of a subquery without a table belong to the table of the subquery.
+        foreach (['wheres', 'havings'] as $conditions) {
+            $query->{$conditions} = $this->qualifyConditions($query->{$conditions}, unqualified: false, isCallback: $isCallback);
+        }
+
+        foreach (['columns', 'groups'] as $columns) {
+            $query->{$columns} = is_null($query->{$columns}) ? null : array_map($this->replaceTableWithAlias(...), $query->{$columns});
+        }
+
+        foreach ($query->orders ?? [] as $index => $order) {
+            if (isset($order['column'])) {
+                $query->orders[$index]['column'] = $this->replaceTableWithAlias($order['column']);
+            }
+        }
+
+        foreach ($query->joins ?? [] as $index => $join) {
+            $query->joins[$index] = $join->clone();
+            $this->useAliasInQuery($query->joins[$index], $isCallback);
+        }
     }
 
     protected function useAliasInWhereColumnType(array $where): array

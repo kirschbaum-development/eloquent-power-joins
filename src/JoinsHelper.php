@@ -192,14 +192,19 @@ class JoinsHelper
             return is_string($baseQuery->from) && preg_match('/^.+\s+as\s+["\'\`]?(.+?)["\'\`]?$/i', $baseQuery->from, $matches) ? $matches[1] : null;
         }
 
-        // Raw SQL has an alias when it is a single table or a single subquery. Quoted text can have any parentheses.
-        $sql = (string) $baseQuery->from->getValue($baseQuery->getGrammar());
-        if (!preg_match('/^\s*(?:[^\s,()]+|(\((?:[^()"\'`]++|\'[^\']*+\'|"[^"]*+"|`[^`]*+`|(?1))*+\)))\s+as\s+["\'\`\[]?([^\s,()"\'\`\]]+)["\'\`\]]?\s*$/i', $sql, $matches)) {
-            return null;
-        }
+        $alias = static::getRawTableAlias((string) $baseQuery->from->getValue($baseQuery->getGrammar()));
 
         // fromSub() adds the table prefix to the alias, and the columns get it again.
-        return Str::chopStart($matches[2], $baseQuery->getConnection()->getTablePrefix());
+        return is_null($alias) ? null : Str::chopStart($alias, $baseQuery->getConnection()->getTablePrefix());
+    }
+
+    /**
+     * Get the alias of a raw table, or null when the SQL is not a single table or a single subquery with "as".
+     */
+    public static function getRawTableAlias(string $sql): ?string
+    {
+        // Quoted text can have any parentheses.
+        return preg_match('/^\s*(?:[^\s,()]+|(\((?:[^()"\'`]++|\'[^\']*+\'|"[^"]*+"|`[^`]*+`|(?1))*+\)))\s+as\s+["\'\`\[]?([^\s,()"\'\`\]]+)["\'\`\]]?\s*$/i', $sql, $matches) ? $matches[2] : null;
     }
 
     /**

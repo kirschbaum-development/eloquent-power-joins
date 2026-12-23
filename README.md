@@ -55,9 +55,9 @@ The array can also have aliases, such as `['comments' => 'c']`. Keys that don't 
 
 An `orWhere()` after the first condition of a callback stays inside parentheses, so it never bypasses the relationship or the scopes of `withGlobalScopes()`. If the callback starts with `orWhere()` or `orOn()`, its conditions are an alternative to the relationship, as in `whereHas()`.
 
-When the join has an alias, you can keep using the table name in the callback, except in raw SQL and inside the subquery of a `whereIn()`. If the query or the callback uses the table another time, such as when it is joined to itself, the table name in a column comparison or a subquery can mean that other table, so use the alias for the joined table. Do the same when a raw table, `fromSub()` or `joinSub()` has the table name in its SQL, or when the model's table has a schema (`blog.posts`) and the query has a table or alias with the name alone (`posts`). Also use another alias for the join when a subquery already has a table with that alias.
+When the join has an alias, you can keep using the table name in the callback, except in raw SQL and inside the subquery of a `whereIn()`. If the query or the callback uses the table another time, such as when it is joined to itself, the table name in a column comparison or a subquery can mean that other table, so use the alias for the joined table. Do the same when a raw table without `as` has the table name in its SQL, or when the model's table has a schema (`blog.posts`) and the query has a table or alias with the name alone (`posts`). Also use another alias for the join when a subquery already has a table with that alias.
 
-In the scopes of `withGlobalScopes()`, the table name means the joined table, even when the query uses that table another time. The exceptions are raw SQL and a scope that joins another table with that name.
+In the scopes of `withGlobalScopes()`, the table name means the joined table, even when the query uses that table another time. A scope can still join another table with that name, and a subquery keeps the names of its own tables. Raw SQL and the subquery of a `whereIn()` are not changed.
 
 Joins use the alias of the main table, also when it comes from `fromSub()` or from a raw table or subquery with `as`:
 

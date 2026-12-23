@@ -340,7 +340,7 @@ class JoinClauseWhereTest extends TestCase
         $this->assertQueryContains('from posts as p where p.user_id = posts.user_id', $query->toSql());
 
         $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereNotExists(
-            fn ($query) => $query->fromSub(Post::select('user_id'), 'p')->whereColumn('p.user_id', 'posts.user_id')
+            fn ($query) => $query->fromSub(Comment::select('user_id'), 'p')->whereColumn('p.user_id', 'posts.user_id')
         ));
 
         $this->assertQueryContains('as p where p.user_id = posts.user_id', $query->toSql());

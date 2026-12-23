@@ -4,6 +4,7 @@ namespace Kirschbaum\PowerJoins\Tests;
 
 use Closure;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\DB;
 use Kirschbaum\PowerJoins\Tests\Models\Comment;
 use Kirschbaum\PowerJoins\Tests\Models\Post;
 use Kirschbaum\PowerJoins\Tests\Models\PostWithClosureGlobalScope;
@@ -116,18 +117,64 @@ class JoinWithGlobalScopeTest extends TestCase
         $this->assertEquals([$matching->id], $prepare(User::query())->joinRelationship('scopedPosts', $callback)->distinct()->pluck('p.id')->all());
     }
 
+    public static function scopesWithSubqueries(): array
+    {
+        $comments = fn ($query, int $userId) => $query->from('comments')->select('id')->where('user_id', $userId)->whereColumn('comments.post_id', 'posts.id');
+
+        return [
+            'join' => [fn ($query) => $query->whereNotExists(
+                fn ($query) => $query->from('comments')
+                    ->join('users as authors', 'authors.id', '=', 'posts.user_id')
+                    ->whereColumn('comments.user_id', 'authors.id')
+                    ->whereColumn('comments.post_id', 'posts.id')
+            )],
+            'union' => [fn ($query) => $query->whereNotExists(
+                fn ($query) => $comments($query, 1)->unionAll($comments(DB::query(), 2))
+            )],
+            'selected column' => [fn ($query) => $query->whereNotExists(
+                fn ($query) => $query->from('comments')->where('comments.post_id', fn ($query) => $query->select('posts.id'))
+            )],
+            'derived table' => [fn ($query) => $query->whereExists(
+                fn ($query) => $query->fromSub(DB::table('posts')->selectRaw('max(id) as id'), 'latest')->whereColumn('latest.id', 'posts.id')
+            )],
+        ];
+    }
+
     /** @test */
-    public function test_a_global_scope_can_join_another_table_with_the_table_name()
+    #[DataProvider('scopesWithSubqueries')]
+    public function test_global_scopes_with_subqueries_filter_the_same_rows_as_in_the_model(Closure $scope)
     {
         $post = new class extends Post {
             protected $table = 'posts';
         };
-        $post::addGlobalScope('later', function ($query) {
-            $other = $query->qualifyColumn('id') === 'posts.id' ? 'other' : 'posts';
+        $post::addGlobalScope('subquery', $scope);
+        User::resolveRelationUsing('scopedPosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
 
-            $query->join("posts as {$other}", "{$other}.user_id", '=', $query->qualifyColumn('user_id'))
-                ->whereColumn("{$other}.id", '<', $query->qualifyColumn('id'));
-        });
+        factory(User::class, 2)->create();
+        foreach ([1, 2] as $id) {
+            factory(Post::class)->create(['user_id' => $id]);
+            factory(Comment::class)->create(['user_id' => $id, 'post_id' => $id]);
+        }
+        $withoutComments = factory(Post::class)->create(['user_id' => 2]);
+
+        $this->assertEquals([$withoutComments->id], $post->newQuery()->pluck('id')->all());
+
+        foreach ([User::query(), User::crossJoin('posts')] as $query) {
+            $query->joinRelationship('scopedPosts', fn ($join) => $join->as('p')->withGlobalScopes());
+
+            $this->assertEquals([$withoutComments->id], $query->distinct()->pluck('p.id')->all());
+        }
+    }
+
+    /** @test */
+    public function test_global_scopes_can_join_another_table_with_the_table_name()
+    {
+        $post = new class extends Post {
+            protected $table = 'posts';
+        };
+        $other = fn ($query) => $query->qualifyColumn('id') === 'posts.id' ? 'other' : 'posts';
+        $post::addGlobalScope('others', fn ($query) => $query->join("posts as {$other($query)}", "{$other($query)}.user_id", '=', $query->qualifyColumn('user_id')));
+        $post::addGlobalScope('later', fn ($query) => $query->whereColumn("{$other($query)}.id", '<', $query->qualifyColumn('id')));
         User::resolveRelationUsing('scopedPosts', fn (User $user) => $user->hasMany($post::class, 'user_id'));
 
         [, $later] = factory(Post::class, 2)->create(['user_id' => factory(User::class)->create()->id]);

@@ -67,7 +67,15 @@ class PowerJoinClause extends JoinClause
 
         $this->model = $model;
         $this->tableName = $table;
-        $this->tableIsAmbiguous = $this->queryUsesTable($parentQuery, orMentionsIt: true);
+        $this->checkIfTableIsAmbiguous($parentQuery);
+    }
+
+    /**
+     * Check whether the query already uses the table name, before this join is added to it.
+     */
+    public function checkIfTableIsAmbiguous(Builder $parentQuery): void
+    {
+        $this->tableIsAmbiguous = $this->queryUsesTable($parentQuery, includeUnclear: true);
     }
 
     /**
@@ -126,20 +134,24 @@ class PowerJoinClause extends JoinClause
     /**
      * Whether the query has a table or an alias with the name of the joined table.
      *
-     * @param bool $orMentionsIt Whether raw SQL that has the name anywhere counts too, because it can be a table there
+     * @param bool $includeUnclear Whether a possible use counts too: raw SQL that has the name, or the name without its schema
      */
-    private function queryUsesTable(Builder $query, bool $orMentionsIt): bool
+    private function queryUsesTable(Builder $query, bool $includeUnclear): bool
     {
         $name = preg_quote($this->tableName, '/');
+        $nameWithoutSchema = Str::afterLast($this->tableName, '.');
 
         foreach ([$query->from, ...array_column($query->joins ?? [], 'table')] as $table) {
             if ($table instanceof Expression) {
-                // Raw SQL already has the table prefix, and the columns get it later.
-                $prefix = preg_quote($query->getConnection()->getTablePrefix(), '/');
-                $usesTable = $orMentionsIt && preg_match("/(?<!\\w){$prefix}{$name}(?!\\w)/i", (string) $table->getValue($query->getGrammar()));
+                // Raw SQL already has the table prefix, and can quote the schema and the table separately.
+                $rawName = preg_quote($query->getConnection()->getTablePrefix().$nameWithoutSchema, '/');
+                $usesTable = $includeUnclear && preg_match("/(?<!\\w){$rawName}(?!\\w)/i", (string) $table->getValue($query->getGrammar()));
             } else {
                 // A table with an alias can't be used by its own name.
-                $usesTable = is_string($table) && preg_match("/(?:^|[\\s.]){$name}\\s*$/i", $table);
+                $usesTable = is_string($table) && (
+                    preg_match("/(?:^|[\\s.]){$name}\\s*$/i", $table)
+                    || ($includeUnclear && strcasecmp(trim($table), $nameWithoutSchema) === 0)
+                );
             }
 
             if ($usesTable) {
@@ -287,7 +299,7 @@ class PowerJoinClause extends JoinClause
         }
 
         // The columns of a subquery without a table belong to the table of the subquery.
-        if ($where['type'] === 'Nested' || (isset($where['query']) && !$this->queryUsesTable($where['query'], orMentionsIt: $isCallback))) {
+        if ($where['type'] === 'Nested' || (isset($where['query']) && !$this->queryUsesTable($where['query'], includeUnclear: $isCallback))) {
             $where['query'] = $where['query']->clone();
             $where['query']->wheres = array_map(
                 fn (array $condition) => $this->qualifyCondition($condition, $unqualified && $where['type'] === 'Nested', $isCallback),

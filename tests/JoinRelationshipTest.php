@@ -1372,6 +1372,18 @@ class JoinRelationshipTest extends TestCase
     }
 
     /** @test */
+    public function test_a_second_callback_uses_the_current_main_table()
+    {
+        $posts = factory(Post::class, 2)->create(['user_id' => factory(User::class)->create()->id]);
+
+        $query = User::joinRelationship('posts', 'p')
+            ->fromRaw('users cross join posts')
+            ->joinRelationship('posts', fn ($join) => $join->as('p')->whereColumn('posts.id', '<>', 'p.id'));
+
+        $this->assertEquals($posts->modelKeys(), $query->orderBy('p.id')->pluck('p.id')->all());
+    }
+
+    /** @test */
     public function test_a_second_callback_applies_to_every_alternative_of_the_join()
     {
         $post = factory(Post::class)->create(['title' => 'a', 'slug' => 'a']);

@@ -237,6 +237,16 @@ class OrderByTest extends TestCase
     }
 
     /** @test */
+    public function test_order_by_aggregation_with_an_alias_that_needs_quotes()
+    {
+        [$first, $second] = factory(Post::class, 2)->create();
+
+        $query = User::orderByPowerJoins('posts.id', 'desc', 'SUM', 'join', 'my-posts');
+
+        $this->assertEquals([$second->user_id, $first->user_id], $query->get()->modelKeys());
+    }
+
+    /** @test */
     public function test_order_by_aggregation_quotes_the_column()
     {
         $this->assertStringContainsString('COUNT("posts"."id), (select 1")', User::orderByPowerJoinsCount('posts.id), (select 1')->toSql());

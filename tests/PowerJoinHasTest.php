@@ -2,6 +2,7 @@
 
 namespace Kirschbaum\PowerJoins\Tests;
 
+use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Kirschbaum\PowerJoins\Tests\Models\Post;
 use Kirschbaum\PowerJoins\Tests\Models\User;
@@ -200,6 +201,19 @@ class PowerJoinHasTest extends TestCase
 
         $this->assertCount(1, $userImagesQueried);
         $this->assertTrue($userImage->is($userImagesQueried->sole()));
+    }
+
+    /** @test */
+    public function test_perform_having_accepts_a_query_builder()
+    {
+        [$user1, $user2] = factory(User::class, 2)->create();
+        factory(Post::class)->create(['user_id' => $user1->id]);
+        factory(Post::class, 2)->create(['user_id' => $user2->id]);
+
+        $query = DB::table('users')->select('users.id')->join('posts', 'posts.user_id', '=', 'users.id')->groupBy('users.id');
+        (new User)->posts()->performHavingForEloquentPowerJoins($query, '>=', 2);
+
+        $this->assertEquals([$user2->id], $query->get()->pluck('id')->all());
     }
 
     /** @test */

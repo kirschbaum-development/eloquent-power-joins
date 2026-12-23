@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use InvalidArgumentException;
 
 class JoinsHelper
@@ -103,9 +104,9 @@ class JoinsHelper
     /**
      * The operator of powerJoinHas() is added to the query as raw SQL, so only known ones are accepted.
      */
-    public static function ensureValidOperator(Builder $builder, string $operator): void
+    public static function ensureValidOperator(Builder|QueryBuilder $builder, string $operator): void
     {
-        $query = $builder->getQuery();
+        $query = $builder instanceof Builder ? $builder->getQuery() : $builder;
 
         if (! in_array(strtolower($operator), array_merge($query->operators, $query->getGrammar()->getOperators()), true)) {
             throw new InvalidArgumentException("The operator [{$operator}] is not supported.");

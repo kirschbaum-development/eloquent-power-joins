@@ -1440,6 +1440,21 @@ class JoinRelationshipTest extends TestCase
     }
 
     /** @test */
+    public function test_join_nested_relationship_prepares_the_query()
+    {
+        [$other, $user] = factory(User::class, 2)->create();
+        $post = factory(Post::class)->create(['user_id' => $user->id]);
+        factory(Comment::class)->create(['post_id' => $post->id, 'user_id' => $other->id]);
+        $model = new User();
+
+        foreach (['join' => [$user->id], 'leftJoin' => [$other->id, $user->id]] as $joinType => $ids) {
+            $query = $model->newQuery()->joinNestedRelationship('posts.comments', joinType: $joinType);
+
+            $this->assertEquals($ids, $query->orderBy('users.id')->get()->modelKeys());
+        }
+    }
+
+    /** @test */
     public function test_a_right_join_of_a_one_of_many_relationship_can_be_repeated()
     {
         $post = factory(Post::class)->create();

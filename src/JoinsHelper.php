@@ -75,6 +75,27 @@ class JoinsHelper
     ];
 
     /**
+     * Prepare the query for joins, and get the helper of its model.
+     */
+    public static function prepareQuery(Builder $query): static
+    {
+        static::ensureModelIsUniqueToQuery($query);
+        static::clearCacheBeforeQuery($query);
+
+        if (is_null($query->getSelect())) {
+            // The columns of the joined tables would replace the ones of the model.
+            $defaultSelect = sprintf('%s.*', static::getMainTableOrAlias($query));
+            $query->getQuery()->beforeQuery(function ($queryBuilder) use ($defaultSelect) {
+                if (is_null($queryBuilder->columns) || $queryBuilder->columns === ['*']) {
+                    $queryBuilder->columns = [$defaultSelect];
+                }
+            });
+        }
+
+        return static::make($query->getModel());
+    }
+
+    /**
      * Ensure that any query model can only belong to
      * maximum one query, e.g. because of cloning.
      */

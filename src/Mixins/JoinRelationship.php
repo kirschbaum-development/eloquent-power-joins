@@ -101,29 +101,14 @@ class JoinRelationship
             bool $disableExtraConditions = false,
             ?string $morphable = null,
         ) {
+            if (Str::contains($relationName, '.')) {
+                return $this->joinNestedRelationship($relationName, $callback, $joinType, $useAlias, $disableExtraConditions, $morphable);
+            }
+
             $joinType = JoinsHelper::$joinMethodsMap[$joinType] ?? $joinType;
             $useAlias = is_string($callback) ? false : $useAlias;
-
-            JoinsHelper::ensureModelIsUniqueToQuery($this);
-            JoinsHelper::clearCacheBeforeQuery($this);
-
-            $joinHelper = JoinsHelper::make($this->getModel());
+            $joinHelper = JoinsHelper::prepareQuery($this);
             $callback = $joinHelper->formatJoinCallback($callback);
-
-            if (is_null($this->getSelect())) {
-                $defaultSelect = sprintf('%s.*', JoinsHelper::getMainTableOrAlias($this));
-                $this->getQuery()->beforeQuery(function ($queryBuilder) use ($defaultSelect) {
-                    if (is_null($queryBuilder->columns) || $queryBuilder->columns === ['*']) {
-                        $queryBuilder->columns = [$defaultSelect];
-                    }
-                });
-            }
-
-            if (Str::contains($relationName, '.')) {
-                $this->joinNestedRelationship($relationName, $callback, $joinType, $useAlias, $disableExtraConditions, $morphable);
-
-                return $this;
-            }
 
             $relation = $this->getRelationWithoutConstraintsProxy($relationName);
             $relatedModel = $joinHelper->getRelatedModel($relation, $morphable);
@@ -259,13 +244,13 @@ class JoinRelationship
             bool $disableExtraConditions = false,
             ?string $morphable = null,
         ) {
-            if ($callback && (!is_array($callback) || is_callable($callback))) {
+            if (!is_null($callback) && (!is_array($callback) || is_callable($callback))) {
                 throw new InvalidArgumentException("Joining the nested relationship [{$relationships}] requires an array of callbacks, using the relationship names as keys.");
             }
 
             $joinType = JoinsHelper::$joinMethodsMap[$joinType] ?? $joinType;
             $relations = explode('.', $relationships);
-            $joinHelper = JoinsHelper::make($this->getModel());
+            $joinHelper = JoinsHelper::prepareQuery($this);
             $callback = $joinHelper->formatJoinCallback($callback);
             $joinHelper->changeJoins($this, function () use ($relations, $joinHelper, $callback, $joinType, $useAlias, $disableExtraConditions, $morphable) {
                 /** @var ?Model */

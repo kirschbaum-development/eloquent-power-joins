@@ -2,6 +2,7 @@
 
 namespace Kirschbaum\PowerJoins\Tests;
 
+use Closure;
 use InvalidArgumentException;
 use Kirschbaum\PowerJoins\Tests\Models\Category;
 use Kirschbaum\PowerJoins\Tests\Models\Comment;
@@ -10,6 +11,7 @@ use Kirschbaum\PowerJoins\Tests\Models\Image;
 use Kirschbaum\PowerJoins\Tests\Models\Post;
 use Kirschbaum\PowerJoins\Tests\Models\Tag;
 use Kirschbaum\PowerJoins\Tests\Models\User;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 class PowerJoinHasTest extends TestCase
 {
@@ -420,5 +422,30 @@ class PowerJoinHasTest extends TestCase
         $this->assertEquals([$withPost->id, $withComment->id], $ids(User::powerJoinHas('posts')->powerJoinHas('comments', '>=', 1, 'or')));
         $this->assertEquals([$withPost->id, $withNothing->id], $ids(User::powerJoinHas('posts')->powerJoinDoesntHave('comments', 'or')));
         $this->assertEquals([$withPost->id, $withComment->id], $ids(User::powerJoinHas('comments')->powerJoinHas('posts.category', '>=', 1, 'or')));
+    }
+
+    /**
+     * @test
+     *
+     * @dataProvider rawSqlProvider
+     */
+    #[DataProvider('rawSqlProvider')]
+    public function test_power_join_has_rejects_raw_sql(Closure $query, string $message)
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage($message);
+
+        $query();
+    }
+
+    public static function rawSqlProvider(): array
+    {
+        return [
+            'operator' => [fn () => User::powerJoinHas('posts', '>= 0 or 1 =', 1), 'The operator [>= 0 or 1 =] is not supported.'],
+            'operator, nested' => [fn () => User::powerJoinHas('posts.comments', '>= 0 or 1 =', 1), 'The operator [>= 0 or 1 =] is not supported.'],
+            'operator, powerJoinWhereHas' => [fn () => User::powerJoinWhereHas('posts', null, '>= 0 or 1 =', 1), 'The operator [>= 0 or 1 =] is not supported.'],
+            'boolean' => [fn () => User::powerJoinHas('posts')->powerJoinHas('comments', '>=', 1, 'or 1 = 1 or'), 'The boolean [or 1 = 1 or] is not supported.'],
+            'boolean, powerJoinDoesntHave' => [fn () => User::powerJoinHas('posts')->powerJoinDoesntHave('comments', 'or 1 = 1 or'), 'The boolean [or 1 = 1 or] is not supported.'],
+        ];
     }
 }

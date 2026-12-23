@@ -561,6 +561,15 @@ class RelationshipsExtraMethods
     public function performHavingForEloquentPowerJoins()
     {
         return function ($builder, $operator, $count, ?string $morphable = null, string $boolean = 'and') {
+            // Both are added to the query as raw SQL.
+            if (!in_array(strtolower($operator), $builder->getQuery()->operators, true)) {
+                throw new InvalidArgumentException("The operator [{$operator}] is not supported.");
+            }
+
+            if (!in_array(strtolower($boolean), ['and', 'or', 'and not', 'or not'], true)) {
+                throw new InvalidArgumentException("The boolean [{$boolean}] is not supported.");
+            }
+
             if (is_null($builder->getSelect())) {
                 $builder->select(sprintf('%s.*', JoinsHelper::getMainTableOrAlias($builder)));
             }

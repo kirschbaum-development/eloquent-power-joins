@@ -702,11 +702,6 @@ class PowerJoinClause extends JoinClause
 
         if (!$hasCondition) {
             $this->whereNotNull($this->getModel()->getQualifiedDeletedAtColumn());
-
-            // An OR in the callback can't bypass it there.
-            if ($this->outerConditions) {
-                $this->outerConditions[0][] = array_pop($this->wheres);
-            }
         }
 
         return $this;

@@ -427,7 +427,7 @@ class JoinClauseWhereTest extends TestCase
 
             public function scopeFailing($query): void
             {
-                $query->where('posts.published', true);
+                $query->where('posts.title', '!=', 'b');
 
                 throw new RuntimeException();
             }

@@ -1502,11 +1502,24 @@ class JoinRelationshipTest extends TestCase
         $this->assertEquals([$deleted->id], $ids(fn ($join) => $join->onlyTrashed()));
         $this->assertEquals([$post->id, $deleted->id], $ids(fn ($join) => $join->withTrashed()));
         $this->assertEquals([$post->id], $query->pluck('posts.id')->all());
+    }
 
-        $query->joinRelationship('posts', fn ($join) => $join->withTrashed());
+    /** @test */
+    public function test_only_trashed_after_with_trashed_filters_the_same_rows_as_in_the_model()
+    {
+        [$post, $deleted] = factory(Post::class, 2)->create();
+        $deleted->delete();
 
-        $this->assertEquals([$deleted->id], $ids(fn ($join) => $join->where('posts.id', $post->id)->orWhere('posts.id', $deleted->id)->onlyTrashed()));
-        $this->assertEquals([$deleted->id], $ids(fn ($join) => $join->whereNull('posts.deleted_at')->orWhere('posts.id', '>', 0)->onlyTrashed()));
+        foreach ([
+            fn ($query) => $query->onlyTrashed(),
+            fn ($query) => $query->onlyTrashed()->orWhere('posts.id', $post->id),
+            fn ($query) => $query->whereNull('posts.deleted_at')->orWhere('posts.id', $deleted->id)->onlyTrashed(),
+        ] as $index => $callback) {
+            $expected = $callback(Post::withTrashed())->orderBy('posts.id')->pluck('posts.id')->all();
+            $query = User::joinRelationship('posts', fn ($join) => $join->withTrashed())->joinRelationship('posts', $callback);
+
+            $this->assertEquals($expected, $query->orderBy('posts.id')->pluck('posts.id')->all(), "Callback {$index}");
+        }
     }
 
     /** @test */

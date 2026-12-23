@@ -53,7 +53,7 @@ User::joinRelationship('posts.comments', [
 
 An `orWhere()` after the first condition of a callback stays inside parentheses, so it never bypasses the relationship or the scopes of `withGlobalScopes()`. If the callback starts with `orWhere()` or `orOn()`, its conditions are an alternative to the relationship, as in `whereHas()`.
 
-When the join has an alias, you can keep using the table name in the callback, except in raw SQL and inside the subquery of a `whereIn()`. If the query or the callback uses the table another time, such as when it is joined to itself, the table name in a column comparison or a subquery means that other table. Use the alias in column comparisons and subqueries too when a raw table, `fromSub()` or `joinSub()` has the table name in its SQL, or when the model's table has a schema (`blog.posts`) and the query has a table or alias with the name alone (`posts`).
+When the join has an alias, you can keep using the table name in the callback, except in raw SQL and inside the subquery of a `whereIn()`. If the query or the callback uses the table another time, such as when it is joined to itself, the table name in a column comparison or a subquery can mean that other table, so use the alias for the joined table. Do the same when a raw table, `fromSub()` or `joinSub()` has the table name in its SQL, or when the model's table has a schema (`blog.posts`) and the query has a table or alias with the name alone (`posts`).
 
 You can also keep joining after a `morphTo` relationship, using the `morphable` model:
 

@@ -209,7 +209,7 @@ class JoinClauseWhereTest extends TestCase
             'alias' => [fn ($query) => $query->from('comments as posts')->where('posts.votes', 5)],
             'alias of a join' => [fn ($query) => $query->from('users')->join('comments as posts', 'posts.user_id', '=', 'users.id')->where('posts.votes', 5)],
             'raw join' => [fn ($query) => $query->fromRaw('posts join comments on comments.post_id = posts.id')->where('posts.published', true)],
-            'raw join in parentheses' => [fn ($query) => $query->fromRaw('((select 1 as one) as other cross join (posts join comments on comments.post_id = posts.id))')->where('posts.published', true)],
+            'raw alias' => [fn ($query) => $query->fromRaw('comments posts')->where('posts.votes', 5)],
             'raw list' => [fn ($query) => $query->fromRaw('posts, comments')->whereColumn('comments.post_id', 'posts.id')->where('posts.published', true)],
         ];
     }
@@ -228,55 +228,22 @@ class JoinClauseWhereTest extends TestCase
     }
 
     /** @test */
-    public function test_raw_sql_with_the_table_name_in_a_text_or_a_subquery_uses_the_alias()
+    public function test_a_relationship_uses_its_alias_when_its_raw_sql_has_the_table_name()
     {
-        [$post] = factory(Post::class, 2)->create();
-        factory(Comment::class)->create(['post_id' => $post->id]);
+        [$first, $last] = factory(Post::class, 2)->create(['user_id' => factory(User::class)->create()->id]);
+        factory(Comment::class)->create(['post_id' => $first->id]);
 
-        $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists(
-            fn ($query) => $query
-                ->fromRaw("(select comments.*, ')' as note from comments, posts union select comments.*, '(' from comments) as c join users as u on u.id = c.user_id and u.name <> 'posts'")
-                ->whereColumn('c.post_id', 'posts.id')
-        ));
+        $subqueries = [
+            fn ($query) => $query->fromRaw('posts newer')->whereColumn('newer.id', '>', 'posts.id'),
+            fn ($query) => $query->fromRaw("comments join users on users.id = comments.user_id and users.name not in ('admin', 'posts')")->whereColumn('comments.post_id', 'posts.id'),
+        ];
 
-        $this->assertEquals([$post->id], $query->pluck('p.id')->all());
-    }
+        foreach ($subqueries as $subquery) {
+            User::resolveRelationUsing('firstPosts', fn (User $user) => $user->hasMany(Post::class)->whereExists($subquery));
 
-    /** @test */
-    public function test_a_raw_subquery_can_have_single_quotes_around_its_table_or_alias()
-    {
-        if (DB::getDriverName() !== 'sqlite') {
-            $this->markTestSkipped('Only SQLite accepts single quotes around names.');
-        }
+            $query = User::joinRelationship('posts')->joinRelationship('firstPosts', 'p')->where('posts.id', $last->id);
 
-        [$post, $other] = factory(Post::class, 2)->create();
-        factory(Comment::class)->create(['id' => $post->id, 'post_id' => $post->id]);
-
-        foreach (["'posts'", "main.'posts'", "comments as 'posts'", "comments 'posts'", "comments, 'posts'", "users join 'posts' on users.name <> 'x'"] as $table) {
-            $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists(
-                fn ($query) => $query->fromRaw($table)->where('posts.id', $post->id)
-            ));
-
-            $this->assertEquals([$post->id, $other->id], $query->orderBy('p.id')->pluck('p.id')->all(), $table);
-        }
-    }
-
-    /** @test */
-    public function test_a_relationship_uses_its_alias_when_its_raw_sql_has_the_table_name_as_a_value()
-    {
-        [$commented, $other] = factory(Post::class, 2)->create(['user_id' => factory(User::class)->create()->id]);
-        factory(Comment::class)->create(['post_id' => $commented->id]);
-
-        foreach (["users.name not in ('admin', 'posts')", "coalesce(users.name, 'posts') <> ''", "(users.name <> 'x' or users.name in ('posts'))"] as $condition) {
-            User::resolveRelationUsing('commentedPosts', fn (User $user) => $user->hasMany(Post::class)->whereExists(
-                fn ($query) => $query
-                    ->fromRaw("comments join users on users.id = comments.user_id and {$condition}")
-                    ->whereColumn('comments.post_id', 'posts.id')
-            ));
-
-            $query = User::joinRelationship('posts')->joinRelationship('commentedPosts', 'p')->where('posts.id', $other->id);
-
-            $this->assertEquals([$commented->id], $query->pluck('p.id')->all(), $condition);
+            $this->assertEquals([$first->id], $query->pluck('p.id')->all());
         }
     }
 

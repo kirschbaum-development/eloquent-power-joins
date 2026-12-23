@@ -1349,4 +1349,25 @@ class JoinRelationshipTest extends TestCase
 
         $this->assertEquals([$post->user_id], $query->joinRelationship('posts')->get()->modelKeys());
     }
+
+    /** @test */
+    public function test_a_model_instance_can_start_many_queries()
+    {
+        [$user] = factory(User::class, 2)->create();
+        factory(Post::class)->create(['user_id' => $user->id]);
+
+        // The first query of a model allocates objects that stay in memory. After it,
+        // PHP gives each new query the object ID of the query that was just freed.
+        User::query()->joinRelationship('posts')->get();
+        gc_collect_cycles();
+
+        $model = new User();
+
+        for ($i = 0; $i < 3; ++$i) {
+            $query = $model->newQuery()->joinRelationship('posts');
+            $this->assertEquals([$user->id], $query->get()->modelKeys());
+            unset($query);
+            gc_collect_cycles();
+        }
+    }
 }

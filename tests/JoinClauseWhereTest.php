@@ -212,6 +212,10 @@ class JoinClauseWhereTest extends TestCase
                 ->join('posts', 'posts.id', '=', 'comments.post_id')
                 ->on('comments.user_id', '=', 'users.id')
             )->where('posts.published', true)],
+            'raw join inside a join' => [fn ($query) => $query->from('users')->join('comments', fn ($join) => $join
+                ->join(DB::raw('posts'), 'posts.id', '=', 'comments.post_id')
+                ->on('comments.user_id', '=', 'users.id')
+            )->where('posts.published', true)],
             'raw join' => [fn ($query) => $query->fromRaw('posts join comments on comments.post_id = posts.id')->where('posts.published', true)],
             'raw alias' => [fn ($query) => $query->fromRaw('comments posts')->where('posts.votes', 5)],
             'raw list' => [fn ($query) => $query->fromRaw('posts, comments')->whereColumn('comments.post_id', 'posts.id')->where('posts.published', true)],
@@ -229,6 +233,27 @@ class JoinClauseWhereTest extends TestCase
         $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists($subquery));
 
         $this->assertEquals([$post->id, $other->id], $query->whereKey([$post->user_id, $other->user_id])->orderBy('p.id')->pluck('p.id')->all());
+    }
+
+    /** @test */
+    public function test_a_callback_can_join_the_table_again()
+    {
+        [$first, $second] = factory(Post::class, 2)->create(['user_id' => factory(User::class)->create()->id]);
+
+        $query = User::joinRelationship('posts', fn ($join) => $join
+            ->as('p')
+            ->join('posts', 'posts.user_id', '=', 'p.user_id')
+            ->whereColumn('posts.id', '<', 'p.id'));
+
+        $this->assertEquals([$second->id], $query->pluck('p.id')->all());
+
+        // A condition of on() always belongs to the relationship's table, also before the other join.
+        $query = User::joinRelationship('posts', fn ($join) => $join
+            ->as('p')
+            ->on('posts.id', '=', 'users.id')
+            ->join('posts', 'posts.user_id', '=', 'p.user_id'));
+
+        $this->assertQueryContains('and p.id = users.id', $query->toSql());
     }
 
     /** @test */

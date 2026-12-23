@@ -243,11 +243,11 @@ class JoinClauseWhereTest extends TestCase
         $query = User::joinRelationship('posts', fn ($join) => $join
             ->as('p')
             ->join('posts', 'posts.user_id', '=', 'p.user_id')
-            ->whereColumn('posts.id', '<', 'p.id'));
+            ->where(fn ($join) => $join->whereColumn('posts.id', '<', 'p.id')));
 
         $this->assertEquals([$second->id], $query->pluck('p.id')->all());
 
-        // A condition of on() always belongs to the relationship's table, also before the other join.
+        // Here on() uses the alias before the callback joins the other table.
         $query = User::joinRelationship('posts', fn ($join) => $join
             ->as('p')
             ->on('posts.id', '=', 'users.id')

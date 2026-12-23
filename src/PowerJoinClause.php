@@ -67,7 +67,7 @@ class PowerJoinClause extends JoinClause
 
         $this->model = $model;
         $this->tableName = $table;
-        $this->tableIsAmbiguous = $this->queryUsesTable($parentQuery);
+        $this->tableIsAmbiguous = $this->queryUsesTable($parentQuery, orMentionsIt: true);
     }
 
     /**
@@ -124,84 +124,30 @@ class PowerJoinClause extends JoinClause
     }
 
     /**
-     * Whether the table name means a table of the query.
+     * Whether the query has a table or an alias with the name of the joined table.
+     *
+     * @param bool $orMentionsIt Whether raw SQL that has the name anywhere counts too, because it can be a table there
      */
-    private function queryUsesTable(Builder $query): bool
+    private function queryUsesTable(Builder $query, bool $orMentionsIt): bool
     {
-        if ($this->isNamedAsTable($query->from, $query)) {
-            return true;
-        }
+        $name = preg_quote($this->tableName, '/');
 
-        foreach ($query->joins ?? [] as $join) {
-            if ($this->isNamedAsTable($join->table, $query)) {
+        foreach ([$query->from, ...array_column($query->joins ?? [], 'table')] as $table) {
+            if ($table instanceof Expression) {
+                // Raw SQL already has the table prefix, and the columns get it later.
+                $prefix = preg_quote($query->getConnection()->getTablePrefix(), '/');
+                $usesTable = $orMentionsIt && preg_match("/(?<!\\w){$prefix}{$name}(?!\\w)/i", (string) $table->getValue($query->getGrammar()));
+            } else {
+                // A table with an alias can't be used by its own name.
+                $usesTable = is_string($table) && preg_match("/(?:^|[\\s.]){$name}\\s*$/i", $table);
+            }
+
+            if ($usesTable) {
                 return true;
             }
         }
 
         return false;
-    }
-
-    /**
-     * Whether a table expression has a table or an alias with the name of the joined table.
-     */
-    private function isNamedAsTable(mixed $table, Builder $query): bool
-    {
-        $name = $this->tableName;
-
-        if ($table instanceof Expression) {
-            // Raw SQL already has the table prefix, and the columns get it later.
-            $name = $query->getConnection()->getTablePrefix().$name;
-            $table = (string) $table->getValue($query->getGrammar());
-
-            // Large SQL is slow to split, and most of it doesn't have the name.
-            if (stripos($table, $name) === false) {
-                return false;
-            }
-
-            $table = $this->withoutSubqueries($table);
-        }
-
-        // A table with an alias can't be used by its own name.
-        return is_string($table) && preg_match('/(?:^|[\s.,"\'`\[])'.preg_quote($name, '/').'["\'`\]]?+(?![\w-]|\s*\.|\s+as\s)/i', $table) === 1;
-    }
-
-    /**
-     * Remove the parts of raw SQL that don't name a table of the outer query: subqueries and text values.
-     */
-    private function withoutSubqueries(string $sql): string
-    {
-        $visible = $groups = [];
-        // Whether the current parentheses have the arguments of a function, a list or a condition, instead of tables.
-        $isExpression = false;
-
-        foreach (preg_split('/(\'[^\']*+\'|"[^"]*+"|`[^`]*+`|[()])/', $sql, flags: PREG_SPLIT_DELIM_CAPTURE) as $part) {
-            // The keywords and operators below have at most 7 characters.
-            $before = $visible ? substr(end($visible), -8) : '';
-
-            if ($part === '(') {
-                $groups[] = [count($visible), $isExpression];
-                $isExpression = $isExpression || !preg_match('/(?:^|,|\bjoin)$/i', $before);
-            } elseif ($part === ')') {
-                [$start, $isExpression] = array_pop($groups) ?? [null, false];
-
-                // Parentheses can also group joins, and those tables stay visible.
-                if (!is_null($start) && preg_match('/^(?:select|with|values|table|union|intersect|except|minus)\b/i', $visible[$start] ?? '')) {
-                    while (count($visible) > $start) {
-                        array_pop($visible);
-                    }
-                }
-            } elseif (str_starts_with($part, "'")) {
-                // SQLite also accepts single quotes around the names of tables. A text is a value inside
-                // an expression, or after a known operator. The slash can also be the end of a comment.
-                if (!$isExpression && !preg_match('/(?:[=<>~|+*%-]|(?<!\*)\/|\b(?:is|not|i?like|glob|regexp|between|and|or|when|then|else))$/i', $before)) {
-                    $visible[] = $part;
-                }
-            } elseif (trim($part) !== '') {
-                $visible[] = trim($part);
-            }
-        }
-
-        return implode(' ', $visible);
     }
 
     protected function useAliasInCallbackCondition(array $where): array
@@ -218,7 +164,7 @@ class PowerJoinClause extends JoinClause
             return $where;
         }
 
-        return $this->qualifyCondition($where, unqualified: false);
+        return $this->qualifyCondition($where, unqualified: false, isCallback: true);
     }
 
     /**
@@ -316,8 +262,11 @@ class PowerJoinClause extends JoinClause
 
     /**
      * Qualify the columns of a condition by the alias or the table of the joined model, raw SQL is kept as it is.
+     *
+     * When the raw tables of a subquery have the table name, it is not clear which table a column belongs to. Then
+     * the conditions of a relationship use the alias, and the conditions of a callback keep the name they were given.
      */
-    public function qualifyCondition(array $where, bool $unqualified = true): array
+    public function qualifyCondition(array $where, bool $unqualified = true, bool $isCallback = false): array
     {
         $qualify = function (mixed $column) use ($unqualified): mixed {
             $column = $this->alias ? $this->replaceTableWithAlias($column) : $column;
@@ -338,10 +287,10 @@ class PowerJoinClause extends JoinClause
         }
 
         // The columns of a subquery without a table belong to the table of the subquery.
-        if ($where['type'] === 'Nested' || (isset($where['query']) && !$this->queryUsesTable($where['query']))) {
+        if ($where['type'] === 'Nested' || (isset($where['query']) && !$this->queryUsesTable($where['query'], orMentionsIt: $isCallback))) {
             $where['query'] = $where['query']->clone();
             $where['query']->wheres = array_map(
-                fn (array $condition) => $this->qualifyCondition($condition, $unqualified && $where['type'] === 'Nested'),
+                fn (array $condition) => $this->qualifyCondition($condition, $unqualified && $where['type'] === 'Nested', $isCallback),
                 $where['query']->wheres
             );
         }

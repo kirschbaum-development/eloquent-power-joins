@@ -511,6 +511,12 @@ class JoinsHelper
             if ($joinCallback = $callback[$joins[$position]->tableName] ?? null) {
                 // Cloned queries share the join.
                 $joins[$position] = $joins[$position]->clone();
+
+                // The main table can have changed since the join was added.
+                $queryBeforeJoin = $query->clone();
+                $queryBeforeJoin->joins = array_slice($joins, 0, $position);
+                $joins[$position]->checkIfTableIsAmbiguous($queryBeforeJoin);
+
                 $joins[$position]->groupOrConditions()->applyCallback(
                     $joinCallback,
                     keepLeadingOr: !method_exists($relation, 'isOneOfMany') || !$relation->isOneOfMany()

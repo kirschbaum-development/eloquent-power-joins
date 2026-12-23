@@ -67,13 +67,13 @@ class PowerJoinClause extends JoinClause
 
         $this->model = $model;
         $this->tableName = $table;
-        $this->checkIfTableIsAmbiguous($parentQuery);
+        $this->refreshTableAmbiguity($parentQuery);
     }
 
     /**
-     * Check whether the query already uses the table name, before this join is added to it.
+     * Update whether the query already uses the table name. The query can't have this join or later ones.
      */
-    public function checkIfTableIsAmbiguous(Builder $parentQuery): void
+    public function refreshTableAmbiguity(Builder $parentQuery): void
     {
         $this->tableIsAmbiguous = $this->queryUsesTable($parentQuery, includeUnclear: true);
     }

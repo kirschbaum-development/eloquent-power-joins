@@ -67,6 +67,9 @@ jobs:
                     tools: composer:v2
 
             -   name: Install dependencies
+                env:
+                    # Composer refuses to install these versions of Laravel, because they have security advisories.
+                    COMPOSER_NO_SECURITY_BLOCKING: 1
                 run: |
                     composer --version
                     composer require "laravel/framework:${{ matrix.laravel }}" --no-interaction --no-update

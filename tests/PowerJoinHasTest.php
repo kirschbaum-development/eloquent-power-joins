@@ -466,4 +466,55 @@ class PowerJoinHasTest extends TestCase
             'boolean, powerJoinDoesntHave' => [fn ($query) => $query->powerJoinDoesntHave('comments', 'or 1 = 1 or'), 'The boolean [or 1 = 1 or] is not supported.'],
         ];
     }
+
+    /** @test */
+    public function test_other_joins_do_not_change_the_count()
+    {
+        [$onePost, $twoPosts, $noPosts] = factory(User::class, 3)->create();
+        $post = factory(Post::class)->create(['user_id' => $onePost->id]);
+        factory(Post::class, 2)->create(['user_id' => $twoPosts->id]);
+        foreach ([$onePost, $twoPosts, $noPosts] as $user) {
+            factory(Comment::class, 3)->create(['user_id' => $user->id, 'post_id' => $post->id]);
+        }
+        $ids = fn ($query) => $query->orderBy('users.id')->pluck('users.id')->all();
+
+        foreach ([['>=', 2], ['=', 1], ['<', 2], ['>', 1], ['>=', 1], ['<', 1]] as [$operator, $count]) {
+            $expected = $ids(User::has('posts', $operator, $count)->has('comments'));
+
+            $this->assertEquals($expected, $ids(User::powerJoinHas('posts', $operator, $count)->powerJoinHas('comments')), "{$operator} {$count}");
+            $this->assertEquals($expected, $ids(User::joinRelationship('comments')->powerJoinHas('posts', $operator, $count)), "{$operator} {$count}, after a join");
+        }
+
+        $this->assertEquals(2, User::powerJoinHas('posts', '>=', 2)->powerJoinHas('comments')->sole()->posts_count);
+    }
+
+    /** @test */
+    public function test_rows_repeated_by_the_relationship_itself_are_counted()
+    {
+        User::resolveRelationUsing('commentedPosts', fn (User $user) => $user->hasManyThrough(Post::class, Comment::class, 'user_id', 'id', 'id', 'post_id'));
+
+        [$user, $otherUser] = factory(User::class, 2)->create();
+        $post = factory(Post::class)->create(['user_id' => $user->id]);
+        $otherPost = factory(Post::class)->create(['user_id' => $otherUser->id]);
+        factory(Comment::class, 2)->create(['user_id' => $user->id, 'post_id' => $post->id]);
+        factory(Comment::class)->create(['user_id' => $user->id, 'post_id' => $otherPost->id]);
+        $group = factory(Group::class)->create();
+        $user->groups()->attach($group);
+        $user->groups()->attach($group);
+        $joinComments = fn ($query) => $query->join('comments', 'comments.post_id', '=', 'posts.id');
+
+        $this->assertCount(1, User::has('groups', '=', 2)->get());
+        $this->assertCount(1, User::powerJoinHas('groups', '=', 2)->get());
+
+        $this->assertCount(1, User::has('commentedPosts', '=', 3)->get());
+        $this->assertCount(1, User::powerJoinHas('commentedPosts', '=', 3)->get());
+
+        $this->assertCount(1, User::whereHas('posts', $joinComments, '=', 2)->get());
+        $this->assertCount(1, User::powerJoinWhereHas('posts', $joinComments, '=', 2)->get());
+
+        // The three comments are on two posts. powerJoinHas() counts the three rows, and has() checks each comment on its own.
+        $this->assertCount(0, User::has('comments.post', '=', 2)->get());
+        $this->assertCount(0, User::powerJoinHas('comments.post', '=', 2)->get());
+        $this->assertCount(1, User::powerJoinHas('comments.post', '=', 3)->get());
+    }
 }

@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\Eloquent\Relations\HasOneOrManyThrough;
 use Illuminate\Database\Eloquent\Relations\HasOneThrough;
 use Illuminate\Database\Eloquent\Relations\MorphOneOrMany;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
@@ -560,7 +561,7 @@ class RelationshipsExtraMethods
      */
     public function performHavingForEloquentPowerJoins()
     {
-        return function ($builder, $operator, $count, ?string $morphable = null, string $boolean = 'and') {
+        return function ($builder, $operator, $count, ?string $morphable = null, string $boolean = 'and', bool $isNested = false) {
             JoinsHelper::ensureValidComparison($builder, $operator, $boolean);
 
             if (is_null($builder->getSelect())) {
@@ -572,9 +573,16 @@ class RelationshipsExtraMethods
             $model = JoinsHelper::make($builder->getModel())->getRelatedModel($this, $morphable);
             $key = $builder->getQuery()->getGrammar()->wrap(($join->alias ?? $join->tableName).'.'.($join->onlyPivot ? $this->getRelatedPivotKeyName() : $model->getKeyName()));
 
+            // Other joins repeat the related rows, so they are counted with distinct. An existence check doesn't need that,
+            // and is faster without it. A pivot table, an intermediate table or a join in the callback can repeat a related
+            // row too, and has() counts each of those. A nested relationship counts the rows of all the parents.
+            $isExistenceCheck = in_array($operator, ['>=', '<'], true) && $count === 1;
+            $canRepeatRows = $isNested || $this instanceof BelongsToMany || $this instanceof HasOneOrManyThrough || !empty($join->joins);
+            $countSql = sprintf($isExistenceCheck || $canRepeatRows ? 'count(%s)' : 'count(distinct %s)', $key);
+
             $builder
-                ->selectRaw(sprintf('count(%s) as %s_count', $key, Str::replace('.', '_', $model->getTable())))
-                ->havingRaw(sprintf('count(%s) %s %d', $key, $operator, $count), [], $boolean);
+                ->selectRaw(sprintf('%s as %s_count', $countSql, Str::replace('.', '_', $model->getTable())))
+                ->havingRaw(sprintf('%s %s %d', $countSql, $operator, $count), [], $boolean);
         };
     }
 

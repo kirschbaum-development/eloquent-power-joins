@@ -90,6 +90,8 @@ As in `has()`, the fourth argument of `powerJoinHas()` can be `'or'`, to match a
 User::powerJoinHas('posts')->powerJoinHas('comments', '>=', 1, 'or');
 ```
 
+`powerJoinHas()` and `powerJoinWhereHas()` accept the operators of Laravel's query builder, and the boolean of `powerJoinHas()` and `powerJoinDoesntHave()` can be `'and'`, `'or'`, `'and not'` or `'or not'`. Other values throw an `InvalidArgumentException`.
+
 ## Documentation
 
 You'll find the full documentation on [our documentation site](https://docs.kirschbaumdevelopment.com/projects/eloquent-power-joins/).

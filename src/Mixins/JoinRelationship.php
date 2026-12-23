@@ -479,6 +479,9 @@ class JoinRelationship
     public function powerJoinHas(): Closure
     {
         return function (string $relation, string $operator = '>=', int $count = 1, $boolean = 'and', Closure|array|string|null $callback = null, ?string $morphable = null): static {
+            // This has to be checked before the query changes.
+            JoinsHelper::ensureValidComparison($this, $operator, $boolean);
+
             $mainTable = JoinsHelper::getMainTableOrAlias($this);
 
             if (is_null($this->getSelect())) {
@@ -516,6 +519,8 @@ class JoinRelationship
     public function hasNestedUsingJoins(): Closure
     {
         return function (string $relations, string $operator = '>=', int $count = 1, string $boolean = 'and', Closure|array|string|null $callback = null, ?string $morphable = null): static {
+            JoinsHelper::ensureValidComparison($this, $operator, $boolean);
+
             $relationships = $relations;
             $relations = explode('.', $relations);
 

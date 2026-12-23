@@ -1381,6 +1381,13 @@ class JoinRelationshipTest extends TestCase
             ->joinRelationship('posts', fn ($join) => $join->as('p')->whereColumn('posts.id', '<>', 'p.id'));
 
         $this->assertEquals($posts->modelKeys(), $query->orderBy('p.id')->pluck('p.id')->all());
+
+        // The callback can't refer to a table that is joined later, so both names are the same table.
+        $query = User::joinRelationship('posts', 'p')
+            ->joinRelationship('postsWithTrashed')
+            ->joinRelationship('posts', fn ($join) => $join->as('p')->whereColumn('posts.id', '<>', 'p.id'));
+
+        $this->assertEmpty($query->pluck('p.id')->all());
     }
 
     /** @test */

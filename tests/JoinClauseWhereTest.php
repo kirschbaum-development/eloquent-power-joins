@@ -255,7 +255,7 @@ class JoinClauseWhereTest extends TestCase
         };
         User::resolveRelationUsing('blogPosts', fn (User $user) => $user->hasMany($model::class, 'user_id'));
 
-        foreach (['posts', DB::raw('"blog"."posts"'), DB::raw('blog . posts')] as $table) {
+        foreach (['posts', 'comments as posts', DB::raw('"blog"."posts"'), DB::raw('blog . posts')] as $table) {
             $query = User::joinRelationship('blogPosts', fn ($join) => $join->as('p')->whereExists(
                 fn ($query) => $query->from($table)->where('blog.posts.published', true)
             ));

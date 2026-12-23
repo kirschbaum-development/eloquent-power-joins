@@ -50,6 +50,11 @@ class PowerJoinClause extends JoinClause
     protected array $conditionsWithAlias = [];
 
     /**
+     * The conditions that were there before the running callback or local scope.
+     */
+    protected array $conditionsBefore = [];
+
+    /**
      * Whether the running callback asked for the global scopes, or null without a callback.
      */
     protected ?bool $addGlobalScopes = null;
@@ -88,6 +93,7 @@ class PowerJoinClause extends JoinClause
     public function applyCallback(callable $callback, bool $keepLeadingOr = true, ?int $joinsBeforeScopes = null): self
     {
         $original = $this->wheres;
+        $this->conditionsBefore = $original;
         $this->conditionsWithAlias = $this->alias ? $original : [];
         $this->addGlobalScopes = false;
 
@@ -96,6 +102,7 @@ class PowerJoinClause extends JoinClause
         } finally {
             $addGlobalScopes = $this->addGlobalScopes;
             $this->addGlobalScopes = null;
+            $this->conditionsBefore = [];
             $this->conditionsWithAlias = [];
         }
 
@@ -136,10 +143,87 @@ class PowerJoinClause extends JoinClause
             $wheres = $this->wheres;
             $this->wheres = [];
             $this->where(fn ($group) => $group->mergeWheres($wheres, []));
-            $this->wheres[0]['hasExistingConditions'] = true;
+            $this->wheres[0]['isImplicitGroup'] = true;
         }
 
         return $this;
+    }
+
+    /**
+     * Run the given local scopes. In Eloquent, this would group the conditions of the relationship too.
+     *
+     * The Eloquent builder is kept between the calls, because the next scope can require one.
+     */
+    public function scopes(array|string $scopes): mixed
+    {
+        if (!$this->getModel()) {
+            return $this;
+        }
+
+        $builder = $this->getModel()->newEloquentBuilder($this)->setModel($this->getModel());
+
+        foreach (Arr::wrap($scopes) as $scope => $parameters) {
+            // A scope without parameters is given by its name only.
+            [$scope, $parameters] = is_int($scope) ? [$parameters, []] : [$scope, Arr::wrap($parameters)];
+
+            $builder = $this->callLocalScope(fn () => $this->getModel()->callNamedScope($scope, [$builder, ...$parameters]) ?? $builder);
+        }
+
+        return $builder;
+    }
+
+    /**
+     * Run a local scope. Like in Eloquent, when the scope adds conditions, its own conditions and the ones of the
+     * callback before it are grouped if they have an OR.
+     */
+    private function callLocalScope(callable $scope): mixed
+    {
+        $conditionsBefore = $this->conditionsBefore;
+        $this->conditionsBefore = $existing = $this->wheres;
+
+        try {
+            $result = $scope() ?? $this;
+        } finally {
+            $this->conditionsBefore = $conditionsBefore;
+        }
+
+        if ($added = array_diff_key($this->wheres, $existing)) {
+            $existing = array_intersect_key($this->wheres, $existing);
+            // Like in Eloquent, withTrashed() and onlyTrashed() don't change the conditions of a scope.
+            $added = array_map(fn (array $where) => ['isFromScope' => true] + $where, $added);
+
+            // The keys are kept, so an outer scope still knows its own conditions.
+            $this->wheres = array_intersect_key($existing, $conditionsBefore)
+                + $this->groupIfOr(array_diff_key($existing, $conditionsBefore))
+                + $this->groupIfOr($added);
+        }
+
+        return $result;
+    }
+
+    /**
+     * Put the conditions inside parentheses, if there is an OR after the first one.
+     */
+    private function groupIfOr(array $wheres): array
+    {
+        $first = array_key_first($wheres);
+
+        foreach ($wheres as $index => $where) {
+            if ($index !== $first && Str::startsWith($where['boolean'], 'or')) {
+                $group = $this->newQuery();
+                $group->wheres = $wheres;
+
+                // The group has the index of its first condition, so it stays distinct from the existing ones.
+                return [$first => [
+                    'type' => 'Nested',
+                    'query' => $group,
+                    'boolean' => Str::startsWith($wheres[$first]['boolean'], 'or') ? 'or' : 'and',
+                    'isImplicitGroup' => true,
+                ]];
+            }
+        }
+
+        return $wheres;
     }
 
     /**
@@ -403,6 +487,10 @@ class PowerJoinClause extends JoinClause
                 $this->wheres[$index] = $this->useAliasInWhereColumnType($where);
             } elseif (isset($where['column'])) {
                 $this->wheres[$index]['column'] = $this->replaceTableWithAlias($where['column']);
+            } elseif (isset($where['isImplicitGroup'])) {
+                $this->wheres[$index]['query'] = $where['query']->clone();
+                $this->wheres[$index]['query']->alias = $this->alias;
+                $this->wheres[$index]['query']->useTableAliasInConditions();
             }
         }
 
@@ -640,11 +728,19 @@ class PowerJoinClause extends JoinClause
     private function replaceSoftDeleteConditions(array $wheres, Closure $replace): array
     {
         foreach ($wheres as $index => $where) {
+            if (isset($where['isFromScope'])) {
+                continue;
+            }
+
             if ($where['type'] === 'Null' && Str::contains($where['column'], $this->getModel()->getDeletedAtColumn())) {
                 $wheres[$index] = $replace($where);
-            } elseif (isset($where['hasExistingConditions'])) {
+            } elseif (isset($where['isImplicitGroup'])) {
                 $wheres[$index]['query'] = $where['query']->clone();
                 $wheres[$index]['query']->wheres = $this->replaceSoftDeleteConditions($where['query']->wheres, $replace);
+
+                if (!$wheres[$index]['query']->wheres) {
+                    $wheres[$index] = null;
+                }
             }
 
             // Preserve the next index so callback predicates stay distinct from existing ones.
@@ -687,11 +783,11 @@ class PowerJoinClause extends JoinClause
         if (method_exists($this->getModel(), 'scope'.ucfirst($name))) {
             $scope = 'scope'.ucfirst($name);
 
-            return $this->getModel()->{$scope}($this, ...$arguments);
+            return $this->callLocalScope(fn () => $this->getModel()->{$scope}($this, ...$arguments));
         }
 
         if ($this->hasLaravelScopeAttribute($name) && version_compare(app()->version(), '12.0.0', '>=')) {
-            return $this->getModel()->callNamedScope($name, array_merge([$this], $arguments));
+            return $this->callLocalScope(fn () => $this->getModel()->callNamedScope($name, array_merge([$this], $arguments)));
         }
 
         if (static::hasMacro($name)) {

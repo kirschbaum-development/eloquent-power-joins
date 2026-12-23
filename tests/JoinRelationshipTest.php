@@ -14,6 +14,7 @@ use Kirschbaum\PowerJoins\Tests\Models\Post;
 use Kirschbaum\PowerJoins\Tests\Models\Tag;
 use Kirschbaum\PowerJoins\Tests\Models\User;
 use Kirschbaum\PowerJoins\Tests\Models\UserProfile;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
 
 class JoinRelationshipTest extends TestCase
@@ -1285,6 +1286,68 @@ class JoinRelationshipTest extends TestCase
             'where "p"."published" = ?',
             $query
         );
+    }
+
+    public static function callbackFormats(): array
+    {
+        $published = fn ($join) => $join->where('posts.published', true);
+
+        return [
+            'relationship name' => [User::class, 'posts', ['posts' => $published]],
+            'relationship name different from the table' => [User::class, 'postsWithTrashed', ['postsWithTrashed' => $published]],
+            'many to many relationship name' => [Group::class, 'recentPosts', ['recentPosts' => $published]],
+            'table name different from the relationship' => [User::class, 'postsWithTrashed', ['posts' => $published]],
+            'grouped by relationship' => [Group::class, 'posts', ['posts' => ['posts' => $published]]],
+            'full nested path' => [User::class, 'posts.comments', ['posts.comments' => fn ($join) => $join->where('comments.approved', true)]],
+            'shared with other joins' => [User::class, 'posts', ['posts' => $published, 'comments' => fn ($join) => $join->where('comments.id', 0)]],
+        ];
+    }
+
+    /** @test */
+    #[DataProvider('callbackFormats')]
+    public function test_callback_formats(string $model, string $relationship, array $callback)
+    {
+        foreach ([true, false] as $matches) {
+            $post = factory(Post::class)->create(['published' => $matches]);
+            factory(Comment::class)->create(['post_id' => $post->id, 'approved' => $matches]);
+            factory(Group::class)->create()->posts()->attach($post, ['assigned_at' => now()]);
+        }
+
+        $this->assertCount(1, $model::joinRelationship($relationship, $callback)->get());
+        $this->assertCount(1, $model::powerJoinWhereHas($relationship, $callback)->get());
+    }
+
+    /** @test */
+    public function test_callbacks_for_a_relationship_name_and_its_pivot_table()
+    {
+        $groups = [];
+        foreach ([[true, now()], [true, now()->subDay()], [false, now()]] as [$published, $assignedAt]) {
+            $groups[] = $group = factory(Group::class)->create();
+            $group->posts()->attach(factory(Post::class)->create(['published' => $published]), ['assigned_at' => $assignedAt]);
+        }
+        $callback = [
+            'recentPosts' => fn ($join) => $join->where('posts.published', true),
+            'post_groups' => fn ($join) => $join->where('post_groups.assigned_at', '>', now()->subHour()),
+        ];
+
+        $this->assertEquals([$groups[0]->id], Group::joinRelationship('recentPosts', $callback)->get()->modelKeys());
+        $this->assertEquals([$groups[0]->id], Group::powerJoinWhereHas('recentPosts', $callback)->get()->modelKeys());
+    }
+
+    /** @test */
+    public function test_a_failed_join_can_be_repeated()
+    {
+        $post = factory(Post::class)->create();
+        factory(User::class)->create();
+        $query = User::query();
+
+        try {
+            $query->joinRelationship('posts', fn ($join) => $join->missingScope());
+            $this->fail('The scope should not exist.');
+        } catch (InvalidArgumentException) {
+        }
+
+        $this->assertEquals([$post->user_id], $query->joinRelationship('posts')->get()->modelKeys());
     }
 
     /** @test */

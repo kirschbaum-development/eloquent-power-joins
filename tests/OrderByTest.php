@@ -266,4 +266,46 @@ class OrderByTest extends TestCase
 
         $this->assertEquals([$two->id, $one->id], $query->get()->modelKeys());
     }
+
+    /** @test */
+    public function test_order_by_an_aggregation_with_an_alias_that_needs_quotes()
+    {
+        [$one, $two] = factory(Category::class, 2)->create();
+        factory(Post::class)->create(['category_id' => $one->id]);
+        factory(Post::class, 2)->create(['category_id' => $two->id]);
+
+        $query = Category::orderByPowerJoins('posts.id', 'desc', 'COUNT', aliases: '1-posts');
+
+        $this->assertEquals([$two->id, $one->id], $query->get()->modelKeys());
+    }
+
+    /** @test */
+    public function test_order_by_uses_the_requested_relationship_when_the_table_is_joined_twice()
+    {
+        [$first, $second] = factory(Post::class, 2)->create();
+        factory(Comment::class)->create(['post_id' => $first->id, 'user_id' => $second->user_id, 'votes' => 1]);
+        factory(Comment::class)->create(['post_id' => $second->id, 'user_id' => $first->user_id, 'votes' => 2]);
+
+        $query = User::joinRelationship('comments')->orderByPowerJoins('posts.comments.votes', aliases: ['posts' => 'p']);
+        $this->assertEquals([$first->user_id, $second->user_id], $query->get()->modelKeys());
+
+        $query = User::joinRelationship('comments')->joinRelationship('posts.comments', ['comments' => 'c'])->orderByPowerJoins('comments.votes');
+        $this->assertEquals([$second->user_id, $first->user_id], $query->clone()->get()->modelKeys());
+    }
+
+    /** @test */
+    public function test_order_by_with_callbacks()
+    {
+        $second = factory(Comment::class)->create(['votes' => 2])->post;
+        $first = factory(Comment::class)->create(['votes' => 1])->post;
+        $post = fn (string $sort, $aliases) => Post::orderByPowerJoins($sort, aliases: $aliases)->get()->modelKeys();
+        $user = fn (string $sort, $aliases) => User::orderByPowerJoins($sort, aliases: $aliases)->get()->modelKeys();
+
+        $this->assertEquals([$first->id, $second->id], $post('comments.votes', fn ($join) => $join->as('c')));
+        $this->assertEquals([$first->id, $second->id], $post('comments.votes', ['comments' => 'c']));
+        $this->assertEquals([$first->id], $post('comments.votes', fn ($join) => $join->where('comments.votes', 1)));
+        $this->assertEquals([$first->user_id], $user('posts.comments.votes', ['comments' => fn ($join) => $join->where('comments.votes', 1)]));
+        $this->assertEquals([$first->user_id, $second->user_id], $user('posts.comments.votes', ['posts' => fn ($join) => $join->as('p')]));
+        $this->assertEquals([$first->user_id, $second->user_id], $user('posts.comments.votes', ['posts.comments' => fn ($join) => $join->as('c')]));
+    }
 }

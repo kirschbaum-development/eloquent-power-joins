@@ -351,4 +351,12 @@ class PowerJoinHasTest extends TestCase
         $this->assertEquals([$post->category_id], $category->newQuery()->powerJoinHas('posts')->get()->modelKeys());
         $this->assertEquals([$post->category_id], $category->newQuery()->from('categories as c')->powerJoinHas('posts')->get()->modelKeys());
     }
+
+    /** @test */
+    public function test_nested_power_join_has_with_a_string()
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        User::powerJoinHas('posts.comments', callback: 'p');
+    }
 }

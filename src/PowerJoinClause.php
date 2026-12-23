@@ -236,7 +236,7 @@ class PowerJoinClause extends JoinClause
      */
     protected function useTableAliasInConditions(): self
     {
-        if (!$this->alias || !$this->model) {
+        if (!$this->alias) {
             return $this;
         }
 

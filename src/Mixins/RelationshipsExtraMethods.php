@@ -198,6 +198,8 @@ class RelationshipsExtraMethods
             });
 
             $builder->{$joinType}($this->getModel()->getTable(), function ($join) use ($callback, $joinedTable, $alias2, $disableExtraConditions, &$pivotJoin) {
+                $joinedTable = $pivotJoin->alias ?? $joinedTable;
+
                 if ($alias2) {
                     $join->as($alias2);
                 }
@@ -261,6 +263,8 @@ class RelationshipsExtraMethods
             });
 
             $builder->{$joinType}($this->getModel()->getTable(), function ($join) use ($callback, $joinedTable, $alias2, $disableExtraConditions, $onPivot, &$pivotJoin) {
+                $joinedTable = $pivotJoin->alias ?? $joinedTable;
+
                 if ($alias2) {
                     $join->as($alias2);
                 }
@@ -500,6 +504,8 @@ class RelationshipsExtraMethods
             }, $this->getThroughParent());
 
             $builder->{$joinType}($this->getModel()->getTable(), function (PowerJoinClause $join) use ($callback, $throughTable, $farTable, $alias2, $disableExtraConditions, $onThroughTable, &$throughJoin) {
+                $throughTable = $throughJoin->alias ?? $throughTable;
+
                 if ($alias2) {
                     $join->as($alias2);
                 }

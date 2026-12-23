@@ -103,11 +103,12 @@ class JoinRelationship
         ) {
             $joinType = JoinsHelper::$joinMethodsMap[$joinType] ?? $joinType;
             $useAlias = is_string($callback) ? false : $useAlias;
-            $joinHelper = JoinsHelper::make($this->getModel());
-            $callback = $joinHelper->formatJoinCallback($callback);
 
             JoinsHelper::ensureModelIsUniqueToQuery($this);
             JoinsHelper::clearCacheBeforeQuery($this);
+
+            $joinHelper = JoinsHelper::make($this->getModel());
+            $callback = $joinHelper->formatJoinCallback($callback);
 
             if (is_null($this->getSelect())) {
                 $defaultSelect = sprintf('%s.*', JoinsHelper::getMainTableOrAlias($this));

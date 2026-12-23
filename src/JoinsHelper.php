@@ -3,6 +3,7 @@
 namespace Kirschbaum\PowerJoins;
 
 use Closure;
+use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
@@ -10,7 +11,9 @@ use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Database\Eloquent\Relations\HasOneOrManyThrough;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Support\Str;
 use WeakMap;
+use WeakReference;
 
 class JoinsHelper
 {
@@ -21,8 +24,10 @@ class JoinsHelper
      * This is used to determine if a query is a clone of another
      * query and therefore if we should refresh the model in it.
      *
-     * The keys are the model objects, and the value is the spl
-     * object ID of the associated Eloquent builder instance.
+     * The keys are the model objects, and the value is a reference to the
+     * associated Eloquent builder. PHP can reuse the ID of a freed object.
+     *
+     * @var WeakMap<Model, WeakReference<Builder>>
      */
     public static WeakMap $modelQueryDictionary;
 
@@ -35,8 +40,6 @@ class JoinsHelper
     protected function __construct()
     {
         static::$instances ??= new WeakMap();
-        static::$modelQueryDictionary ??= new WeakMap();
-        static::$beforeQueryCallbacks ??= new WeakMap();
 
         $this->joinRelationshipCache = new WeakMap();
     }
@@ -68,17 +71,18 @@ class JoinsHelper
      */
     public static function ensureModelIsUniqueToQuery($query): void
     {
-        $originalModel = $query->getModel();
+        static::$modelQueryDictionary ??= new WeakMap();
 
-        $querySplObjectId = spl_object_id($query);
+        $originalModel = $query->getModel();
 
         if (
             isset(static::$modelQueryDictionary[$originalModel])
-            && static::$modelQueryDictionary[$originalModel] !== $querySplObjectId
+            && static::$modelQueryDictionary[$originalModel]->get() !== $query
         ) {
             // If the model is already associated with another query, we need to clone the model.
             // This can happen if a certain query, *before having interacted with the library
-            // `joinRelationship()` method*, was cloned by previous code.
+            // `joinRelationship()` method*, was cloned by previous code. It has none of the joins
+            // of the other query, so the new model starts with an empty cache of joins.
 
             // Preserve the from clause (including any alias) before setModel overwrites it
             $originalFrom = $query->getQuery()->from;
@@ -90,19 +94,10 @@ class JoinsHelper
                 $query->getQuery()->from = $originalFrom;
             }
 
-            // Link the Spl Object ID of the query to the new model...
-            static::$modelQueryDictionary[$model] = $querySplObjectId;
-
-            // If there is a `JoinsHelper` with a cache associated with the old model,
-            // we will copy the cache over to the new fresh model clone added to it.
-            $originalJoinsHelper = JoinsHelper::make($originalModel);
-            $joinsHelper = JoinsHelper::make($model);
-
-            foreach ($originalJoinsHelper->joinRelationshipCache[$originalModel] ?? [] as $relation => $value) {
-                $joinsHelper->markRelationshipAsAlreadyJoined($model, $relation);
-            }
+            // Link the query to the new model...
+            static::$modelQueryDictionary[$model] = WeakReference::create($query);
         } else {
-            static::$modelQueryDictionary[$originalModel] = $querySplObjectId;
+            static::$modelQueryDictionary[$originalModel] = WeakReference::create($query);
         }
 
         $query->onClone(static function (Builder $query) {
@@ -115,6 +110,7 @@ class JoinsHelper
             // Ensure the model of the cloned query is unique to the query.
             $query->setModel($model = new $originalModel());
             $model->mergeCasts($originalModel->getCasts());
+            static::$modelQueryDictionary[$model] = WeakReference::create($query);
 
             // Restore the original from clause if it was set
             if ($originalFrom) {
@@ -142,6 +138,8 @@ class JoinsHelper
 
     public static function clearCacheBeforeQuery($query): void
     {
+        static::$beforeQueryCallbacks ??= new WeakMap();
+
         $beforeQueryCallback = function () {
             /* @var Builder $this */
             JoinsHelper::make($this->getModel())->clear();
@@ -159,9 +157,28 @@ class JoinsHelper
      */
     public static function getMainTableAlias($query): ?string
     {
-        $from = $query->getQuery()->from;
+        $baseQuery = $query->getQuery();
 
-        return is_string($from) && preg_match('/^.+\s+as\s+["\'\`]?(.+?)["\'\`]?$/i', $from, $matches) ? $matches[1] : null;
+        if (!$baseQuery->from instanceof Expression) {
+            return is_string($baseQuery->from) && preg_match('/^.+\s+as\s+["\'\`]?(.+?)["\'\`]?$/i', $baseQuery->from, $matches) ? $matches[1] : null;
+        }
+
+        // Raw SQL has an alias when it is a single table or a single subquery. Quoted text can have any parentheses.
+        $sql = (string) $baseQuery->from->getValue($baseQuery->getGrammar());
+        if (!preg_match('/^\s*(?:[^\s,()]+|(\((?:[^()"\'`]++|\'[^\']*+\'|"[^"]*+"|`[^`]*+`|(?1))*+\)))\s+as\s+["\'\`\[]?([^\s,()"\'\`\]]+)["\'\`\]]?\s*$/i', $sql, $matches)) {
+            return null;
+        }
+
+        // fromSub() adds the table prefix to the alias, and the columns get it again.
+        return Str::chopStart($matches[2], $baseQuery->getConnection()->getTablePrefix());
+    }
+
+    /**
+     * Get the name that the query uses for its main table.
+     */
+    public static function getMainTableOrAlias($query): string
+    {
+        return static::getMainTableAlias($query) ?? $query->getModel()->getTable();
     }
 
     /**

@@ -2,10 +2,12 @@
 
 namespace Kirschbaum\PowerJoins\Tests;
 
+use Closure;
 use Illuminate\Support\Facades\DB;
 use Kirschbaum\PowerJoins\Tests\Models\Comment;
 use Kirschbaum\PowerJoins\Tests\Models\Post;
 use Kirschbaum\PowerJoins\Tests\Models\User;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 class FromRawWithJoinRelationshipTest extends TestCase
 {
@@ -158,5 +160,49 @@ class FromRawWithJoinRelationshipTest extends TestCase
 
         $this->assertCount(1, $result);
         $this->assertEquals('Nested Test', $result->first()->title);
+    }
+
+    public static function mainTablesWithAnAlias(): array
+    {
+        return [
+            'fromSub' => [fn () => Comment::fromSub(Comment::where('body', 'not like', '%)%'), 'c')],
+            'fromSub with a quoted parenthesis' => [fn () => Comment::fromSub(Comment::whereRaw("body <> 'it''s :)'"), 'c')],
+            'raw table' => [fn () => Comment::fromRaw('comments as c')],
+            'raw subquery' => [fn () => Comment::fromRaw("(\nselect * from comments where (votes = 0)\n) AS c")],
+        ];
+    }
+
+    /** @test */
+    #[DataProvider('mainTablesWithAnAlias')]
+    public function test_joins_use_the_alias_of_a_raw_main_table(Closure $query)
+    {
+        $comment = factory(Comment::class)->create();
+
+        $this->assertEquals([$comment->id], $query()->joinRelationship('post')->get()->modelKeys());
+        $this->assertEquals([$comment->id], $query()->joinRelationship('post.category')->get()->modelKeys());
+        $this->assertEquals([$comment->id], $query()->select('c.id')->powerJoinHas('post')->get()->modelKeys());
+        $this->assertEquals([$comment->id], $query()->select('c.id')->orderByPowerJoinsCount('post.id')->get()->modelKeys());
+    }
+
+    /** @test */
+    public function test_joins_keep_the_table_name_with_several_raw_main_tables()
+    {
+        foreach (['comments, users as u', '(select 1 as one) as o, (select 2 as two) as t'] as $from) {
+            $this->assertQueryContains('on comments.post_id = posts.id', Comment::fromRaw($from)->joinRelationship('post')->toSql());
+        }
+    }
+
+    /** @test */
+    public function test_from_sub_with_a_table_prefix()
+    {
+        DB::connection()->setTablePrefix('app_');
+
+        try {
+            $sql = Comment::fromSub(Comment::query(), 'c')->joinRelationship('post')->toSql();
+        } finally {
+            DB::connection()->setTablePrefix('');
+        }
+
+        $this->assertQueryContains('as app_c inner join app_posts on app_c.post_id = app_posts.id', $sql);
     }
 }

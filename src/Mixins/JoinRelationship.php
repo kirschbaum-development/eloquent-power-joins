@@ -103,21 +103,15 @@ class JoinRelationship
         ) {
             $joinType = JoinsHelper::$joinMethodsMap[$joinType] ?? $joinType;
             $useAlias = is_string($callback) ? false : $useAlias;
-            $joinHelper = JoinsHelper::make($this->getModel());
-            $callback = $joinHelper->formatJoinCallback($callback);
 
             JoinsHelper::ensureModelIsUniqueToQuery($this);
             JoinsHelper::clearCacheBeforeQuery($this);
 
-            $mainTableOrAlias = $this->getModel()->getTable();
-            if (($mainTableAlias = JoinsHelper::getMainTableAlias($this)) !== null) {
-                // Register the alias for the main model so joins use it
-                $mainTableOrAlias = $mainTableAlias;
-                StaticCache::setTableAliasForModel($this->getModel(), $mainTableOrAlias);
-            }
+            $joinHelper = JoinsHelper::make($this->getModel());
+            $callback = $joinHelper->formatJoinCallback($callback);
 
             if (is_null($this->getSelect())) {
-                $defaultSelect = sprintf('%s.*', $mainTableOrAlias);
+                $defaultSelect = sprintf('%s.*', JoinsHelper::getMainTableOrAlias($this));
                 $this->getQuery()->beforeQuery(function ($queryBuilder) use ($defaultSelect) {
                     if (is_null($queryBuilder->columns) || $queryBuilder->columns === ['*']) {
                         $queryBuilder->columns = [$defaultSelect];
@@ -413,8 +407,10 @@ class JoinRelationship
             }
 
             if ($aggregation) {
+                $mainTable = JoinsHelper::getMainTableOrAlias($this);
+
                 if (is_null($this->getSelect())) {
-                    $this->select(sprintf('%s.*', $this->getModel()->getTable()));
+                    $this->select(sprintf('%s.*', $mainTable));
                 }
 
                 $aliasName = sprintf(
@@ -433,7 +429,7 @@ class JoinRelationship
                         $aliasName
                     )
                 )
-                    ->groupBy(sprintf('%s.%s', $this->getModel()->getTable(), $this->getModel()->getKeyName()))
+                    ->groupBy(sprintf('%s.%s', $mainTable, $this->getModel()->getKeyName()))
                     ->orderBy(DB::raw(sprintf('%s', $aliasName)), $direction);
             } else {
                 if ($column instanceof Expression) {
@@ -548,8 +544,10 @@ class JoinRelationship
     public function powerJoinHas(): Closure
     {
         return function (string $relation, string $operator = '>=', int $count = 1, $boolean = 'and', Closure|array|string|null $callback = null, ?string $morphable = null): static {
+            $mainTable = JoinsHelper::getMainTableOrAlias($this);
+
             if (is_null($this->getSelect())) {
-                $defaultSelect = sprintf('%s.*', $this->getModel()->getTable());
+                $defaultSelect = sprintf('%s.*', $mainTable);
                 $this->getQuery()->beforeQuery(function ($queryBuilder) use ($defaultSelect) {
                     if (is_null($queryBuilder->columns) || $queryBuilder->columns === ['*']) {
                         $queryBuilder->columns = [$defaultSelect];
@@ -558,7 +556,7 @@ class JoinRelationship
             }
 
             if (is_null($this->getGroupBy())) {
-                $this->groupBy($this->getModel()->getQualifiedKeyName());
+                $this->groupBy(sprintf('%s.%s', $mainTable, $this->getModel()->getKeyName()));
             }
 
             if (is_string($relation)) {

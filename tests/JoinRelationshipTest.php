@@ -1296,10 +1296,6 @@ class JoinRelationshipTest extends TestCase
             'relationship name' => [User::class, 'posts', ['posts' => $published]],
             'relationship name different from the table' => [User::class, 'postsWithTrashed', ['postsWithTrashed' => $published]],
             'many to many relationship name' => [Group::class, 'recentPosts', ['recentPosts' => $published]],
-            'many to many relationship name and pivot table' => [Group::class, 'recentPosts', [
-                'recentPosts' => fn ($join) => $join->where('posts.id', '>', 0),
-                'post_groups' => fn ($join) => $join->where('post_groups.assigned_at', '>', now()->subHour()),
-            ]],
             'table name different from the relationship' => [User::class, 'postsWithTrashed', ['posts' => $published]],
             'grouped by relationship' => [Group::class, 'posts', ['posts' => ['posts' => $published]]],
             'full nested path' => [User::class, 'posts.comments', ['posts.comments' => fn ($join) => $join->where('comments.approved', true)]],
@@ -1314,10 +1310,27 @@ class JoinRelationshipTest extends TestCase
         foreach ([true, false] as $matches) {
             $post = factory(Post::class)->create(['published' => $matches]);
             factory(Comment::class)->create(['post_id' => $post->id, 'approved' => $matches]);
-            factory(Group::class)->create()->posts()->attach($post, ['assigned_at' => $matches ? now() : now()->subDay()]);
+            factory(Group::class)->create()->posts()->attach($post, ['assigned_at' => now()]);
         }
 
         $this->assertCount(1, $model::joinRelationship($relationship, $callback)->get());
         $this->assertCount(1, $model::powerJoinWhereHas($relationship, $callback)->get());
+    }
+
+    /** @test */
+    public function test_callbacks_for_a_relationship_name_and_its_pivot_table()
+    {
+        $groups = [];
+        foreach ([[true, now()], [true, now()->subDay()], [false, now()]] as [$published, $assignedAt]) {
+            $groups[] = $group = factory(Group::class)->create();
+            $group->posts()->attach(factory(Post::class)->create(['published' => $published]), ['assigned_at' => $assignedAt]);
+        }
+        $callback = [
+            'recentPosts' => fn ($join) => $join->where('posts.published', true),
+            'post_groups' => fn ($join) => $join->where('post_groups.assigned_at', '>', now()->subHour()),
+        ];
+
+        $this->assertEquals([$groups[0]->id], Group::joinRelationship('recentPosts', $callback)->get()->modelKeys());
+        $this->assertEquals([$groups[0]->id], Group::powerJoinWhereHas('recentPosts', $callback)->get()->modelKeys());
     }
 }

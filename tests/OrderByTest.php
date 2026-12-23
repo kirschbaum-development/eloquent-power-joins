@@ -315,6 +315,7 @@ class OrderByTest extends TestCase
     {
         foreach (['COUNT(*), (select title from posts limit 1) as leaked, COUNT', 'COUNT(distinct', "SUM\n", '1'] as $aggregation) {
             $query = User::query();
+            $sql = $query->toSql();
 
             try {
                 $query->orderByPowerJoins('posts.id', 'asc', $aggregation);
@@ -323,9 +324,21 @@ class OrderByTest extends TestCase
                 $this->assertStringContainsString('is not supported', $exception->getMessage());
             }
 
-            $this->assertNull($query->getQuery()->joins);
+            $this->assertSame($sql, $query->toSql());
         }
+    }
 
-        $this->assertQueryContains('sum(posts.id) as posts_id_sum', User::query()->orderByPowerJoins('posts.id', 'asc', 'sum')->toSql());
+    /** @test */
+    public function test_order_by_with_a_function_of_a_schema()
+    {
+        $query = User::query()->orderByPowerJoins('posts.id', 'desc', 'pg_catalog.sum');
+
+        $this->assertQueryContains('pg_catalog.sum(posts.id) as posts_id_pg_catalog_sum', $query->toSql());
+
+        if (DB::connection() instanceof PostgresConnection) {
+            [$first, $second] = factory(Post::class, 2)->create();
+
+            $this->assertEquals([$second->user_id, $first->user_id], $query->get()->modelKeys());
+        }
     }
 }

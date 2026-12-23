@@ -355,7 +355,7 @@ class JoinRelationship
                     '%s_%s_%s',
                     $table,
                     $column,
-                    $aggregation
+                    Str::replace('.', '_', $aggregation)
                 );
 
                 // Without quotes PostgreSQL returns the name in lowercase, so only the names that need quotes have them.

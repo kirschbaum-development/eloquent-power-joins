@@ -1505,6 +1505,36 @@ class JoinRelationshipTest extends TestCase
     }
 
     /** @test */
+    public function test_only_trashed_after_with_trashed_filters_the_same_rows_as_in_the_model()
+    {
+        [$post, $deleted] = factory(Post::class, 2)->create();
+        $deleted->delete();
+
+        foreach ([
+            fn ($query) => $query->onlyTrashed(),
+            fn ($query) => $query->onlyTrashed()->orWhere('posts.id', $post->id),
+            fn ($query) => $query->whereNull('posts.deleted_at')->orWhere('posts.id', $deleted->id)->onlyTrashed(),
+        ] as $index => $callback) {
+            $expected = $callback(Post::withTrashed())->orderBy('posts.id')->pluck('posts.id')->all();
+            $query = User::joinRelationship('posts', fn ($join) => $join->withTrashed())->joinRelationship('posts', $callback);
+
+            $this->assertEquals($expected, $query->orderBy('posts.id')->pluck('posts.id')->all(), "Callback {$index}");
+        }
+    }
+
+    /** @test */
+    public function test_a_second_callback_keeps_the_soft_delete_condition_of_the_first_one()
+    {
+        [$post, $deleted] = factory(Post::class, 2)->create();
+        $deleted->delete();
+
+        $query = User::joinRelationship('posts', fn ($join) => $join->whereNull('posts.deleted_at'))
+            ->joinRelationship('posts', fn ($join) => $join->withTrashed());
+
+        $this->assertEquals([$post->id], $query->pluck('posts.id')->all());
+    }
+
+    /** @test */
     public function test_joining_only_the_pivot_table()
     {
         [$recent, $old] = factory(Group::class, 2)->create();

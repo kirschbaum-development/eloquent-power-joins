@@ -208,6 +208,8 @@ class JoinClauseWhereTest extends TestCase
             'join' => [fn ($query) => $query->from('comments')->join('posts', 'posts.id', '=', 'comments.post_id')->where('posts.published', true)],
             'alias' => [fn ($query) => $query->from('comments as posts')->where('posts.votes', 5)],
             'alias of a join' => [fn ($query) => $query->from('users')->join('comments as posts', 'posts.user_id', '=', 'users.id')->where('posts.votes', 5)],
+            'raw join' => [fn ($query) => $query->fromRaw('posts join comments on comments.post_id = posts.id')->where('posts.published', true)],
+            'raw list' => [fn ($query) => $query->fromRaw('posts, comments')->whereColumn('comments.post_id', 'posts.id')->where('posts.published', true)],
         ];
     }
 
@@ -222,6 +224,16 @@ class JoinClauseWhereTest extends TestCase
         $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists($subquery));
 
         $this->assertEquals([$post->id, $other->id], $query->whereKey([$post->user_id, $other->user_id])->orderBy('p.id')->pluck('p.id')->all());
+    }
+
+    /** @test */
+    public function test_a_subquery_can_write_its_alias_in_another_case()
+    {
+        $query = User::joinRelationship('posts', fn ($join) => $join->as('p')->whereExists(
+            fn ($query) => $query->from('comments as POSTS')->where('posts.votes', 5)
+        ));
+
+        $this->assertQueryContains('from comments as POSTS where posts.votes = ?', $query->toSql());
     }
 
     /** @test */

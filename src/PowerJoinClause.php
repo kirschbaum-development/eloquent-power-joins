@@ -45,14 +45,10 @@ class PowerJoinClause extends JoinClause
     protected bool $tableIsAmbiguous;
 
     /**
-     * The conditions that already use the alias while a callback runs.
+     * The conditions from before the running callback, and from before each running local scope. The join doesn't have
+     * them meanwhile, so an OR or a group in the callback can't change what they apply to.
      */
-    protected array $conditionsWithAlias = [];
-
-    /**
-     * The conditions that were there before the running callback or local scope.
-     */
-    protected array $conditionsBefore = [];
+    protected array $outerConditions = [];
 
     /**
      * Whether the running callback asked for the global scopes, or null without a callback.
@@ -92,9 +88,8 @@ class PowerJoinClause extends JoinClause
      */
     public function applyCallback(callable $callback, bool $keepLeadingOr = true, ?int $joinsBeforeScopes = null): self
     {
-        $original = $this->wheres;
-        $this->conditionsBefore = $original;
-        $this->conditionsWithAlias = $this->alias ? $original : [];
+        $this->outerConditions[] = $this->wheres;
+        $this->wheres = [];
         $this->addGlobalScopes = false;
 
         try {
@@ -102,11 +97,10 @@ class PowerJoinClause extends JoinClause
         } finally {
             $addGlobalScopes = $this->addGlobalScopes;
             $this->addGlobalScopes = null;
-            $this->conditionsBefore = [];
-            $this->conditionsWithAlias = [];
+            $added = $this->wheres;
+            $existing = array_pop($this->outerConditions);
+            $this->wheres = [...$existing, ...$added];
         }
-
-        $added = array_diff_key($this->wheres, $original);
 
         if ($this->alias) {
             // The callback can join the table again. A global scope is written for the model, so there the table name
@@ -116,14 +110,17 @@ class PowerJoinClause extends JoinClause
                 ? $queryHasTable
                 : $this->joinsUseTable(array_slice($this->joins ?? [], $joinsBeforeScopes), $this->tableName, includeUnclear: true);
             $added = array_map(fn (array $where) => $this->useAliasInCallbackCondition($where, $tableIsAmbiguous, $queryHasTable), $added);
-            $this->wheres = array_replace($this->wheres, $added);
         }
+
+        // withTrashed() and onlyTrashed() only change the condition of the relationship, as on the model.
+        $added = array_map(fn (array $where) => ['isFromCallback' => true] + $where, $added);
+        $this->wheres = [...$existing, ...$added];
 
         $isOr = fn (array $where) => Str::startsWith($where['boolean'], 'or');
 
         // Like in whereHas(), a callback that starts with an OR is an alternative to the existing conditions.
         if (collect($added)->skip($keepLeadingOr ? 1 : 0)->contains($isOr)) {
-            $this->wheres = array_intersect_key($this->wheres, $original);
+            $this->wheres = $existing;
             $this->where(
                 // The bindings are already in the join, in the same order.
                 fn ($group) => $group->mergeWheres($added, []),
@@ -178,27 +175,16 @@ class PowerJoinClause extends JoinClause
      */
     private function callLocalScope(callable $scope): mixed
     {
-        $conditionsBefore = $this->conditionsBefore;
-        $this->conditionsBefore = $existing = $this->wheres;
+        $this->outerConditions[] = $this->wheres;
+        $this->wheres = [];
 
         try {
-            $result = $scope() ?? $this;
+            return $scope() ?? $this;
         } finally {
-            $this->conditionsBefore = $conditionsBefore;
+            $added = $this->wheres;
+            $existing = array_pop($this->outerConditions);
+            $this->wheres = $added ? [...$this->groupIfOr($existing), ...$this->groupIfOr($added)] : $existing;
         }
-
-        if ($added = array_diff_key($this->wheres, $existing)) {
-            $existing = array_intersect_key($this->wheres, $existing);
-            // Like in Eloquent, withTrashed() and onlyTrashed() don't change the conditions of a scope.
-            $added = array_map(fn (array $where) => ['isFromScope' => true] + $where, $added);
-
-            // The keys are kept, so an outer scope still knows its own conditions.
-            $this->wheres = array_intersect_key($existing, $conditionsBefore)
-                + $this->groupIfOr(array_diff_key($existing, $conditionsBefore))
-                + $this->groupIfOr($added);
-        }
-
-        return $result;
     }
 
     /**
@@ -206,24 +192,19 @@ class PowerJoinClause extends JoinClause
      */
     private function groupIfOr(array $wheres): array
     {
-        $first = array_key_first($wheres);
-
-        foreach ($wheres as $index => $where) {
-            if ($index !== $first && Str::startsWith($where['boolean'], 'or')) {
-                $group = $this->newQuery();
-                $group->wheres = $wheres;
-
-                // The group has the index of its first condition, so it stays distinct from the existing ones.
-                return [$first => [
-                    'type' => 'Nested',
-                    'query' => $group,
-                    'boolean' => Str::startsWith($wheres[$first]['boolean'], 'or') ? 'or' : 'and',
-                    'isImplicitGroup' => true,
-                ]];
-            }
+        if (!collect($wheres)->skip(1)->contains(fn (array $where) => Str::startsWith($where['boolean'], 'or'))) {
+            return $wheres;
         }
 
-        return $wheres;
+        $group = $this->newQuery();
+        $group->wheres = $wheres;
+
+        return [[
+            'type' => 'Nested',
+            'query' => $group,
+            'boolean' => Str::startsWith(reset($wheres)['boolean'], 'or') ? 'or' : 'and',
+            'isImplicitGroup' => true,
+        ]];
     }
 
     /**
@@ -416,9 +397,14 @@ class PowerJoinClause extends JoinClause
             $this->table = sprintf('%s as %s', $this->table, $alias);
         }
 
+        $isFirstAlias = is_null($this->alias);
         $this->alias = $alias;
         $this->joinedTableAlias = $joinedTableAlias;
         $this->useTableAliasInConditions();
+
+        if ($isFirstAlias) {
+            $this->outerConditions = array_map($this->useAliasInWheres(...), $this->outerConditions);
+        }
 
         if ($this->model) {
             StaticCache::setTableAliasForModel($this->model, $alias);
@@ -482,19 +468,26 @@ class PowerJoinClause extends JoinClause
             return $this;
         }
 
-        foreach (array_diff_key($this->wheres, $this->conditionsWithAlias) as $index => $where) {
+        $this->wheres = $this->useAliasInWheres($this->wheres);
+
+        return $this;
+    }
+
+    private function useAliasInWheres(array $wheres): array
+    {
+        foreach ($wheres as $index => $where) {
             if ($where['type'] === 'Column') {
-                $this->wheres[$index] = $this->useAliasInWhereColumnType($where);
+                $wheres[$index] = $this->useAliasInWhereColumnType($where);
             } elseif (isset($where['column'])) {
-                $this->wheres[$index]['column'] = $this->replaceTableWithAlias($where['column']);
+                $wheres[$index]['column'] = $this->replaceTableWithAlias($where['column']);
             } elseif (isset($where['isImplicitGroup'])) {
-                $this->wheres[$index]['query'] = $where['query']->clone();
-                $this->wheres[$index]['query']->alias = $this->alias;
-                $this->wheres[$index]['query']->useTableAliasInConditions();
+                $wheres[$index]['query'] = $where['query']->clone();
+                $wheres[$index]['query']->alias = $this->alias;
+                $wheres[$index]['query']->useTableAliasInConditions();
             }
         }
 
-        return $this;
+        return $wheres;
     }
 
     /**
@@ -677,7 +670,7 @@ class PowerJoinClause extends JoinClause
             return $this;
         }
 
-        $this->wheres = $this->replaceSoftDeleteConditions($this->wheres, fn () => null);
+        $this->replaceSoftDeleteCondition(fn () => null);
 
         return $this;
     }
@@ -695,7 +688,7 @@ class PowerJoinClause extends JoinClause
 
         $hasCondition = null;
 
-        $this->wheres = $this->replaceSoftDeleteConditions($this->wheres, function ($where) use (&$hasCondition) {
+        $this->replaceSoftDeleteCondition(function ($where) use (&$hasCondition) {
             $hasCondition = true;
 
             return ['type' => 'NotNull'] + $where;
@@ -723,12 +716,22 @@ class PowerJoinClause extends JoinClause
     }
 
     /**
-     * Replace the soft delete conditions, or remove them when the replacement is null.
+     * Replace the soft delete condition of the relationship, or remove it when the replacement is null.
      */
-    private function replaceSoftDeleteConditions(array $wheres, Closure $replace): array
+    private function replaceSoftDeleteCondition(Closure $replace): void
+    {
+        // In a callback, the conditions of the relationship are the outermost ones.
+        if ($this->outerConditions) {
+            $this->outerConditions[0] = $this->replaceSoftDeleteConditionIn($this->outerConditions[0], $replace);
+        } else {
+            $this->wheres = $this->replaceSoftDeleteConditionIn($this->wheres, $replace);
+        }
+    }
+
+    private function replaceSoftDeleteConditionIn(array $wheres, Closure $replace): array
     {
         foreach ($wheres as $index => $where) {
-            if (isset($where['isFromScope'])) {
+            if (isset($where['isFromCallback'])) {
                 continue;
             }
 
@@ -736,20 +739,11 @@ class PowerJoinClause extends JoinClause
                 $wheres[$index] = $replace($where);
             } elseif (isset($where['isImplicitGroup'])) {
                 $wheres[$index]['query'] = $where['query']->clone();
-                $wheres[$index]['query']->wheres = $this->replaceSoftDeleteConditions($where['query']->wheres, $replace);
-
-                if (!$wheres[$index]['query']->wheres) {
-                    $wheres[$index] = null;
-                }
-            }
-
-            // Preserve the next index so callback predicates stay distinct from existing ones.
-            if (is_null($wheres[$index])) {
-                unset($wheres[$index]);
+                $wheres[$index]['query']->wheres = $this->replaceSoftDeleteConditionIn($where['query']->wheres, $replace);
             }
         }
 
-        return $wheres;
+        return array_values(array_filter($wheres));
     }
 
     public function left(): self

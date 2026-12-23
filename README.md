@@ -63,7 +63,7 @@ Joins use the alias of the main table, also when it comes from `fromSub()` or fr
 Comment::fromSub(Comment::where('approved', true), 'c')->joinRelationship('post');
 ```
 
-Joining the same relationship again doesn't add another join. If the second call has a callback, its conditions are added to the existing join. Use an alias to join the relationship twice.
+Joining the same relationship again doesn't add another join. If the second call has a callback, its conditions are added to the existing join. Use an alias to join the relationship twice. If a callback throws, the query keeps the joins it had before the call.
 
 When you only need the pivot table of a many-to-many relationship, `onlyPivot()` leaves the related table out. The callback is then for the pivot table. Soft deleted related rows are included, because that condition needs the related table. In a nested path, only the last relationship can use it:
 

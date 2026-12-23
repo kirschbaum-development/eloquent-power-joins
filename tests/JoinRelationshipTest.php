@@ -1440,6 +1440,21 @@ class JoinRelationshipTest extends TestCase
     }
 
     /** @test */
+    public function test_join_nested_relationship_prepares_the_query()
+    {
+        [$other, $user] = factory(User::class, 2)->create();
+        $post = factory(Post::class)->create(['user_id' => $user->id]);
+        factory(Comment::class)->create(['post_id' => $post->id, 'user_id' => $other->id]);
+        $model = new User();
+
+        foreach (['join' => [$user->id], 'leftJoin' => [$other->id, $user->id]] as $joinType => $ids) {
+            $query = $model->newQuery()->joinNestedRelationship('posts.comments', joinType: $joinType);
+
+            $this->assertEquals($ids, $query->orderBy('users.id')->get()->modelKeys());
+        }
+    }
+
+    /** @test */
     public function test_a_right_join_of_a_one_of_many_relationship_can_be_repeated()
     {
         $post = factory(Post::class)->create();
@@ -1632,7 +1647,7 @@ class JoinRelationshipTest extends TestCase
         factory(Post::class)->create(['user_id' => $user->id]);
 
         // The first query of a model allocates objects that stay in memory. After it,
-        // PHP gives each new query the object ID of the query that was just freed.
+        // PHP can give a new query the object ID of the query that was just freed.
         User::query()->joinRelationship('posts')->get();
         gc_collect_cycles();
 
@@ -1643,6 +1658,23 @@ class JoinRelationshipTest extends TestCase
             $this->assertEquals([$user->id], $query->get()->modelKeys());
             unset($query);
             gc_collect_cycles();
+        }
+    }
+
+    /** @test */
+    public function test_queries_from_the_model_of_another_query_have_their_own_joins()
+    {
+        [$user] = factory(User::class, 2)->create();
+        factory(Comment::class)->create(['post_id' => factory(Post::class)->create(['user_id' => $user->id])->id]);
+
+        $query = User::joinRelationship('posts.comments');
+        $clone = $query->clone();
+
+        foreach ([$query, $clone, $clone->clone()] as $original) {
+            $other = $original->getModel()->newQuery()->joinRelationship('posts.comments');
+
+            $this->assertEquals([$user->id], $other->get()->modelKeys());
+            $this->assertEquals([$user->id], $original->joinRelationship('posts.comments')->get()->modelKeys());
         }
     }
 }

@@ -422,30 +422,48 @@ class PowerJoinHasTest extends TestCase
         $this->assertEquals([$withPost->id, $withComment->id], $ids(User::powerJoinHas('posts')->powerJoinHas('comments', '>=', 1, 'or')));
         $this->assertEquals([$withPost->id, $withNothing->id], $ids(User::powerJoinHas('posts')->powerJoinDoesntHave('comments', 'or')));
         $this->assertEquals([$withPost->id, $withComment->id], $ids(User::powerJoinHas('comments')->powerJoinHas('posts.category', '>=', 1, 'or')));
+        $this->assertEquals([$withPost->id, $withNothing->id], $ids(User::powerJoinHas('posts')->powerJoinHas('comments', '>=', 1, 'OR NOT')));
     }
 
-    /**
-     * @test
-     *
-     * @dataProvider rawSqlProvider
-     */
-    #[DataProvider('rawSqlProvider')]
-    public function test_power_join_has_rejects_raw_sql(Closure $query, string $message)
+    /** @test */
+    public function test_power_join_has_accepts_the_operators_of_the_database()
     {
-        $this->expectException(InvalidArgumentException::class);
-        $this->expectExceptionMessage($message);
+        if (User::query()->getConnection()->getDriverName() !== 'pgsql') {
+            $this->markTestSkipped('Only PostgreSQL has this operator in Laravel.');
+        }
 
-        $query();
+        [$withPost, $withNothing] = factory(User::class, 2)->create();
+        factory(Post::class)->create(['user_id' => $withPost->id]);
+
+        $this->assertEquals([$withNothing->id], User::powerJoinHas('posts', 'IS DISTINCT FROM', 1)->pluck('users.id')->all());
+    }
+
+    /** @test */
+    #[DataProvider('rawSqlProvider')]
+    public function test_power_join_has_rejects_raw_sql(Closure $callback, string $message)
+    {
+        $query = User::powerJoinHas('posts');
+        $sql = $query->toSql();
+
+        try {
+            $callback($query);
+            $this->fail('The raw SQL was accepted.');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertStringContainsString($message, $exception->getMessage());
+        }
+
+        // The query can still be used.
+        $this->assertSame($sql, $query->toSql());
     }
 
     public static function rawSqlProvider(): array
     {
         return [
-            'operator' => [fn () => User::powerJoinHas('posts', '>= 0 or 1 =', 1), 'The operator [>= 0 or 1 =] is not supported.'],
-            'operator, nested' => [fn () => User::powerJoinHas('posts.comments', '>= 0 or 1 =', 1), 'The operator [>= 0 or 1 =] is not supported.'],
-            'operator, powerJoinWhereHas' => [fn () => User::powerJoinWhereHas('posts', null, '>= 0 or 1 =', 1), 'The operator [>= 0 or 1 =] is not supported.'],
-            'boolean' => [fn () => User::powerJoinHas('posts')->powerJoinHas('comments', '>=', 1, 'or 1 = 1 or'), 'The boolean [or 1 = 1 or] is not supported.'],
-            'boolean, powerJoinDoesntHave' => [fn () => User::powerJoinHas('posts')->powerJoinDoesntHave('comments', 'or 1 = 1 or'), 'The boolean [or 1 = 1 or] is not supported.'],
+            'operator' => [fn ($query) => $query->powerJoinHas('comments', '>= 0 or 1 =', 1), 'The operator [>= 0 or 1 =] is not supported.'],
+            'operator, nested' => [fn ($query) => $query->powerJoinHas('comments.post', '>= 0 or 1 =', 1), 'The operator [>= 0 or 1 =] is not supported.'],
+            'operator, powerJoinWhereHas' => [fn ($query) => $query->powerJoinWhereHas('comments', null, '>= 0 or 1 =', 1), 'The operator [>= 0 or 1 =] is not supported.'],
+            'boolean' => [fn ($query) => $query->powerJoinHas('comments', '>=', 1, 'or 1 = 1 or'), 'The boolean [or 1 = 1 or] is not supported.'],
+            'boolean, powerJoinDoesntHave' => [fn ($query) => $query->powerJoinDoesntHave('comments', 'or 1 = 1 or'), 'The boolean [or 1 = 1 or] is not supported.'],
         ];
     }
 }

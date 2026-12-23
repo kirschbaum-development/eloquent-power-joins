@@ -176,12 +176,18 @@ class PowerJoinClause extends JoinClause
     private function withoutSubqueries(string $sql): string
     {
         $visible = $groups = [];
+        // Whether the current parentheses have the arguments of a function, a list or a condition, instead of tables.
+        $isExpression = false;
 
         foreach (preg_split('/(\'[^\']*+\'|"[^"]*+"|`[^`]*+`|[()])/', $sql, flags: PREG_SPLIT_DELIM_CAPTURE) as $part) {
+            // The keywords and operators below have at most 7 characters.
+            $before = $visible ? substr(end($visible), -8) : '';
+
             if ($part === '(') {
-                $groups[] = count($visible);
+                $groups[] = [count($visible), $isExpression];
+                $isExpression = $isExpression || !preg_match('/(?:^|,|\bjoin)$/i', $before);
             } elseif ($part === ')') {
-                $start = array_pop($groups);
+                [$start, $isExpression] = array_pop($groups) ?? [null, false];
 
                 // Parentheses can also group joins, and those tables stay visible.
                 if (!is_null($start) && preg_match('/^(?:select|with|values|table|union|intersect|except|minus)\b/i', $visible[$start] ?? '')) {
@@ -190,9 +196,9 @@ class PowerJoinClause extends JoinClause
                     }
                 }
             } elseif (str_starts_with($part, "'")) {
-                // SQLite also accepts single quotes around names, so only a text after an operator is surely a value.
-                // Taking a value for a name fails with an SQL error, but the opposite can return the wrong rows.
-                if (!$visible || !preg_match('/(?:[=<>~|+*\/%-]|\b(?:i?like|in|between|and|or|then|else))$/i', substr(end($visible), -8))) {
+                // SQLite also accepts single quotes around the names of tables. A text is a value inside
+                // an expression, or after a known operator. The slash can also be the end of a comment.
+                if (!$isExpression && !preg_match('/(?:[=<>~|+*%-]|(?<!\*)\/|\b(?:is|not|i?like|glob|regexp|between|and|or|when|then|else))$/i', $before)) {
                     $visible[] = $part;
                 }
             } elseif (trim($part) !== '') {

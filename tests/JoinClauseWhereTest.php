@@ -257,7 +257,26 @@ class JoinClauseWhereTest extends TestCase
                 fn ($query) => $query->fromRaw($table)->where('posts.id', $post->id)
             ));
 
-            $this->assertEquals([$post->id, $other->id], $query->orderBy('p.id')->pluck('p.id')->all());
+            $this->assertEquals([$post->id, $other->id], $query->orderBy('p.id')->pluck('p.id')->all(), $table);
+        }
+    }
+
+    /** @test */
+    public function test_a_relationship_uses_its_alias_when_its_raw_sql_has_the_table_name_as_a_value()
+    {
+        [$commented, $other] = factory(Post::class, 2)->create(['user_id' => factory(User::class)->create()->id]);
+        factory(Comment::class)->create(['post_id' => $commented->id]);
+
+        foreach (["users.name not in ('admin', 'posts')", "coalesce(users.name, 'posts') <> ''", "(users.name <> 'x' or users.name in ('posts'))"] as $condition) {
+            User::resolveRelationUsing('commentedPosts', fn (User $user) => $user->hasMany(Post::class)->whereExists(
+                fn ($query) => $query
+                    ->fromRaw("comments join users on users.id = comments.user_id and {$condition}")
+                    ->whereColumn('comments.post_id', 'posts.id')
+            ));
+
+            $query = User::joinRelationship('posts')->joinRelationship('commentedPosts', 'p')->where('posts.id', $other->id);
+
+            $this->assertEquals([$commented->id], $query->pluck('p.id')->all(), $condition);
         }
     }
 

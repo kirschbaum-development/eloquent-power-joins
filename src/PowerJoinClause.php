@@ -49,6 +49,11 @@ class PowerJoinClause extends JoinClause
     protected ?array $conditionsBeforeCallback = null;
 
     /**
+     * The alias from before the running callback, if there is one.
+     */
+    protected ?string $aliasBeforeCallback = null;
+
+    /**
      * Whether the running callback asked for the global scopes, or null without a callback.
      */
     protected ?bool $addGlobalScopes = null;
@@ -71,6 +76,7 @@ class PowerJoinClause extends JoinClause
     public function applyCallback(callable $callback, bool $keepLeadingOr = true): self
     {
         $original = $this->conditionsBeforeCallback = $this->wheres;
+        $this->aliasBeforeCallback = $this->alias;
         $this->addGlobalScopes = false;
 
         try {
@@ -243,10 +249,15 @@ class PowerJoinClause extends JoinClause
             return $this;
         }
 
-        // The conditions of a callback are handled when it ends, unless the table name can mean another table.
-        $wheres = is_null($this->conditionsBeforeCallback) || $this->tableIsAmbiguous
-            ? $this->wheres
-            : array_intersect_key($this->wheres, $this->conditionsBeforeCallback);
+        $wheres = $this->wheres;
+
+        if (!is_null($this->conditionsBeforeCallback)) {
+            // The conditions of a callback are handled when it ends, unless the table name can mean another table.
+            $added = $this->tableIsAmbiguous ? array_diff_key($wheres, $this->conditionsBeforeCallback) : [];
+            // The existing conditions are only missing the alias if the callback has set it.
+            $existing = $this->alias === $this->aliasBeforeCallback ? [] : $this->conditionsBeforeCallback;
+            $wheres = array_intersect_key($wheres, $existing) + $added;
+        }
 
         foreach ($wheres as $index => $where) {
             if ($where['type'] === 'Column') {

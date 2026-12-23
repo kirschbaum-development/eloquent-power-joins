@@ -61,7 +61,9 @@ class PowerJoinClause extends JoinClause
     }
 
     /**
-     * Run the callback of the join. Its conditions use the alias, and an OR can't bypass the existing conditions.
+     * Run the callback of the join, make its conditions use the alias, and group them if they have an OR.
+     *
+     * @param bool $keepLeadingOr Whether a callback that starts with an OR is an alternative to the existing conditions
      */
     public function applyCallback(callable $callback, bool $keepLeadingOr = true): self
     {

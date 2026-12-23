@@ -135,7 +135,7 @@ class PowerJoinClause extends JoinClause
                 // A table with an alias can't be used by its own name.
                 $usesTable = is_string($table) && (
                     preg_match("/(?:^|[\\s.]){$name}\\s*$/i", $table)
-                    || ($includeUnclear && strcasecmp(trim($table), $nameWithoutSchema) === 0)
+                    || ($includeUnclear && preg_match('/(?:^|\s)'.preg_quote($nameWithoutSchema, '/').'\s*$/i', $table))
                 );
             }
 

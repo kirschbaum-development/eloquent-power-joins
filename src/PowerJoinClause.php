@@ -49,6 +49,11 @@ class PowerJoinClause extends JoinClause
     protected ?array $conditionsBeforeCallback = null;
 
     /**
+     * The alias from before the running callback, if there is one.
+     */
+    protected ?string $aliasBeforeCallback = null;
+
+    /**
      * Whether the running callback asked for the global scopes, or null without a callback.
      */
     protected ?bool $addGlobalScopes = null;
@@ -76,6 +81,7 @@ class PowerJoinClause extends JoinClause
     public function applyCallback(callable $callback, bool $keepLeadingOr = true): self
     {
         $original = $this->conditionsBeforeCallback = $this->wheres;
+        $this->aliasBeforeCallback = $this->alias;
         $this->addGlobalScopes = false;
 
         try {
@@ -141,7 +147,7 @@ class PowerJoinClause extends JoinClause
     }
 
     /**
-     * Whether the name or the alias at the end of a table expression is the name of the joined table.
+     * Whether a table expression has a table or an alias with the name of the joined table.
      */
     private function isNamedAsTable(mixed $table, Builder $query): bool
     {
@@ -151,9 +157,12 @@ class PowerJoinClause extends JoinClause
             // Raw SQL already has the table prefix, and the columns get it later.
             $name = $query->getConnection()->getTablePrefix().$name;
             $table = (string) $table->getValue($query->getGrammar());
+            // The tables inside parentheses are not visible outside of them.
+            $table = preg_replace('/\((?:[^()]++|(?R))*+\)/', ' ', $table) ?? $table;
         }
 
-        return is_string($table) && preg_match('/(?:^|[\s.,"\'`\[])'.preg_quote($name, '/').'["\'`\]]?\s*$/', $table) === 1;
+        // A table with an alias can't be used by its own name.
+        return is_string($table) && preg_match('/(?:^|[\s.,"\'`\[])'.preg_quote($name, '/').'["\'`\]]?+(?![\w.-]|\s+as\s)/i', $table) === 1;
     }
 
     protected function useAliasInCallbackCondition(array $where): array
@@ -245,10 +254,15 @@ class PowerJoinClause extends JoinClause
             return $this;
         }
 
-        // The conditions of a callback are handled when it ends, unless the table name can mean another table.
-        $wheres = is_null($this->conditionsBeforeCallback) || $this->tableIsAmbiguous
-            ? $this->wheres
-            : array_intersect_key($this->wheres, $this->conditionsBeforeCallback);
+        $wheres = $this->wheres;
+
+        if (!is_null($this->conditionsBeforeCallback)) {
+            // The conditions of a callback are handled when it ends, unless the table name can mean another table.
+            $added = $this->tableIsAmbiguous ? array_diff_key($wheres, $this->conditionsBeforeCallback) : [];
+            // The existing conditions are only missing the alias if the callback has set it.
+            $existing = $this->alias === $this->aliasBeforeCallback ? [] : $this->conditionsBeforeCallback;
+            $wheres = array_intersect_key($wheres, $existing) + $added;
+        }
 
         foreach ($wheres as $index => $where) {
             if ($where['type'] === 'Column') {

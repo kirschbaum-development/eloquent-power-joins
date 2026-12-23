@@ -1358,6 +1358,20 @@ class JoinRelationshipTest extends TestCase
     }
 
     /** @test */
+    public function test_a_second_callback_does_not_change_the_comparisons_with_the_parent_table()
+    {
+        // The parent has a higher parent_id than its own ID, but the child doesn't.
+        [$parent, $other] = factory(Category::class, 2)->create();
+        $parent->forceFill(['parent_id' => $other->id])->save();
+        $child = factory(Category::class)->create(['parent_id' => $parent->id]);
+        $query = Category::joinRelationship('children', fn ($join) => $join->as('kid')->whereColumn('categories.id', '<', 'categories.parent_id'));
+
+        foreach (['kid', fn ($join) => $join->as('kid')->on('kid.id', '>', 'categories.id')] as $callback) {
+            $this->assertEquals([$child->id], $query->clone()->joinRelationship('children', $callback)->pluck('kid.id')->all());
+        }
+    }
+
+    /** @test */
     public function test_a_second_callback_applies_to_every_alternative_of_the_join()
     {
         $post = factory(Post::class)->create(['title' => 'a', 'slug' => 'a']);
@@ -1381,22 +1395,6 @@ class JoinRelationshipTest extends TestCase
         $this->assertEquals([$last->id], Post::joinRelationship('lastComment', 'c')
             ->joinRelationship('lastComment', fn ($join) => $join->as('c')->whereIn('comments.id', [$old->id, $last->id]))
             ->pluck('c.id')->all());
-    }
-
-    /** @test */
-    public function test_a_failed_join_can_be_repeated()
-    {
-        $post = factory(Post::class)->create();
-        factory(User::class)->create();
-        $query = User::query();
-
-        try {
-            $query->joinRelationship('posts', fn ($join) => $join->missingScope());
-            $this->fail('The scope should not exist.');
-        } catch (InvalidArgumentException) {
-        }
-
-        $this->assertEquals([$post->user_id], $query->joinRelationship('posts')->get()->modelKeys());
     }
 
     /** @test */
@@ -1428,14 +1426,16 @@ class JoinRelationshipTest extends TestCase
         $user = $comment->post->user;
         $failing = ['posts' => fn ($join) => $join->where('posts.id', 0), 'comments' => fn ($join) => $join->missingScope()];
 
-        foreach ([User::query(), User::joinRelationship('posts')] as $query) {
-            try {
-                $query->joinRelationship('posts.comments', $failing);
-                $this->fail('The scope should not exist.');
-            } catch (InvalidArgumentException) {
-            }
+        foreach (['joinRelationship', 'joinNestedRelationship'] as $method) {
+            foreach ([User::query(), User::joinRelationship('posts')] as $query) {
+                try {
+                    $query->{$method}('posts.comments', $failing);
+                    $this->fail('The scope should not exist.');
+                } catch (InvalidArgumentException) {
+                }
 
-            $this->assertEquals([$user->id], $query->joinRelationship('posts.comments')->get()->modelKeys());
+                $this->assertEquals([$user->id], $query->joinRelationship('posts.comments')->get()->modelKeys());
+            }
         }
     }
 
@@ -1607,5 +1607,21 @@ class JoinRelationshipTest extends TestCase
 
         $this->assertEquals([$groups[0]->id], Group::joinRelationship('recentPosts', $callback)->get()->modelKeys());
         $this->assertEquals([$groups[0]->id], Group::powerJoinWhereHas('recentPosts', $callback)->get()->modelKeys());
+    }
+
+    /** @test */
+    public function test_a_failed_join_can_be_repeated()
+    {
+        $post = factory(Post::class)->create();
+        factory(User::class)->create();
+        $query = User::query();
+
+        try {
+            $query->joinRelationship('posts', fn ($join) => $join->missingScope());
+            $this->fail('The scope should not exist.');
+        } catch (InvalidArgumentException) {
+        }
+
+        $this->assertEquals([$post->user_id], $query->joinRelationship('posts')->get()->modelKeys());
     }
 }

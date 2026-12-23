@@ -2,6 +2,7 @@
 
 namespace Kirschbaum\PowerJoins\Tests;
 
+use InvalidArgumentException;
 use Kirschbaum\PowerJoins\Tests\Models\Post;
 use Kirschbaum\PowerJoins\Tests\Models\User;
 use Kirschbaum\PowerJoins\Tests\Models\Group;
@@ -199,5 +200,32 @@ class PowerJoinHasTest extends TestCase
 
         $this->assertCount(1, $userImagesQueried);
         $this->assertTrue($userImage->is($userImagesQueried->sole()));
+    }
+
+    /** @test */
+    public function test_power_join_has_rejects_raw_sql_as_the_operator()
+    {
+        $operator = '>= 0 or 1 =';
+
+        foreach ([
+            fn ($query) => $query->powerJoinHas('comments', $operator, 1),
+            fn ($query) => $query->powerJoinHas('comments.post', $operator, 1),
+            fn ($query) => $query->powerJoinWhereHas('comments', null, $operator, 1),
+            fn ($query) => $query->hasNestedUsingJoins('comments.post', $operator, 1),
+            fn ($query) => (new User)->comments()->performHavingForEloquentPowerJoins($query, $operator, 1),
+        ] as $callback) {
+            $query = User::query();
+            $sql = $query->toSql();
+
+            try {
+                $callback($query);
+                $this->fail('The raw SQL was accepted.');
+            } catch (InvalidArgumentException $exception) {
+                $this->assertSame('The operator [>= 0 or 1 =] is not supported.', $exception->getMessage());
+            }
+
+            // The query can still be used.
+            $this->assertSame($sql, $query->toSql());
+        }
     }
 }

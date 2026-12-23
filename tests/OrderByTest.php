@@ -2,7 +2,9 @@
 
 namespace Kirschbaum\PowerJoins\Tests;
 
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
 use Kirschbaum\PowerJoins\FakeJoinCallback;
 use Kirschbaum\PowerJoins\Tests\Models\Post;
 use Kirschbaum\PowerJoins\Tests\Models\User;
@@ -204,12 +206,46 @@ class OrderByTest extends TestCase
         $query = User::orderByPowerJoins('comments.votes', 'desc', 'sum', 'leftJoin', aliases: 'comments_alias');
 
         $this->assertStringContainsString(
-            'select "users".*, sum(comments_alias.votes) as comments_alias_votes_sum from "users" left join "comments" as "comments_alias" on "comments_alias"."user_id" = "users"."id" where "users"."deleted_at" is null group by "users"."id" order by comments_alias_votes_sum desc',
+            'select "users".*, sum("comments_alias"."votes") as comments_alias_votes_sum from "users" left join "comments" as "comments_alias" on "comments_alias"."user_id" = "users"."id" where "users"."deleted_at" is null group by "users"."id" order by comments_alias_votes_sum desc',
             $query->toSql()
         );
 
         $query->get();
 
         $this->assertTrue(true, 'No exceptions, we are good :)');
+    }
+
+    /** @test */
+    public function test_order_by_only_accepts_a_function_name_as_the_aggregation()
+    {
+        foreach (['COUNT(*), (select title from posts limit 1) as leaked, COUNT', 'COUNT(distinct', "SUM\n", '1'] as $aggregation) {
+            $query = User::query();
+            $sql = $query->toSql();
+
+            try {
+                $query->orderByPowerJoins('posts.id', 'asc', $aggregation);
+                $this->fail("[{$aggregation}] was accepted.");
+            } catch (InvalidArgumentException $exception) {
+                $this->assertStringContainsString('is not supported', $exception->getMessage());
+            }
+
+            $this->assertSame($sql, $query->toSql());
+        }
+
+        $this->assertSame(User::orderByPowerJoins('posts.id')->toSql(), User::orderByPowerJoins('posts.id', 'asc', '')->toSql());
+        $this->assertStringContainsString('pg_catalog.sum("posts"."id") as posts_id_pg_catalog_sum', User::orderByPowerJoins('posts.id', 'asc', 'pg_catalog.sum')->toSql());
+    }
+
+    /** @test */
+    public function test_order_by_aggregation_quotes_the_column()
+    {
+        factory(Post::class)->create();
+
+        $this->assertStringContainsString('COUNT("posts"."id), (select 1")', User::orderByPowerJoinsCount('posts.id), (select 1')->toSql());
+
+        // Without the quotes this is a valid query, that returns the names of all users.
+        $this->expectException(QueryException::class);
+
+        User::orderByPowerJoinsCount('posts.id), (select group_concat(name) from users) as leaked from users, posts -- ')->get();
     }
 }

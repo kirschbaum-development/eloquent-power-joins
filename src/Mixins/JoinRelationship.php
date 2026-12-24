@@ -351,6 +351,12 @@ class JoinRelationship
                 throw new InvalidArgumentException("The aggregation [{$aggregation}] is not supported. Use the name of a function, such as 'SUM'.");
             }
 
+            // Laravel 8 to 11 don't escape the quotes in a JSON path on PostgreSQL. The path can have dots, so this is checked before the split.
+            $sortColumn = is_array($sort) ? $sort[1] : $sort;
+            if ($aggregation && Str::contains($sortColumn, '->')) {
+                throw new InvalidArgumentException("The column [{$sortColumn}] is not supported. An aggregation can't sort by a JSON path.");
+            }
+
             if (is_array($sort)) {
                 $relationships = explode('.', $sort[0]);
                 $column = $sort[1];
@@ -359,11 +365,6 @@ class JoinRelationship
                 $relationships = explode('.', $sort);
                 $column = array_pop($relationships);
                 $latestRelationshipName = $relationships[count($relationships) - 1];
-            }
-
-            // Laravel 8 to 11 don't escape the quotes in a JSON path on PostgreSQL.
-            if ($aggregation && Str::contains($column, '->')) {
-                throw new InvalidArgumentException("The column [{$column}] is not supported. An aggregation can't sort by a JSON path.");
             }
 
             $this->joinRelationship(implode('.', $relationships), $aliases, $joinType);

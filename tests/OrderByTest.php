@@ -249,7 +249,7 @@ class OrderByTest extends TestCase
     /** @test */
     public function test_order_by_aggregation_rejects_a_json_path()
     {
-        foreach (["posts.id->x'), (select 1", ['posts', "id->x'), (select 1"]] as $sort) {
+        foreach (["posts.id->x'), (select 1", 'posts.title->rank.value', ['posts', "id->x'), (select 1"]] as $sort) {
             $query = User::query();
             $sql = $query->toSql();
 

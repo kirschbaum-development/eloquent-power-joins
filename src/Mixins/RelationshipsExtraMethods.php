@@ -562,8 +562,7 @@ class RelationshipsExtraMethods
     public function performHavingForEloquentPowerJoins()
     {
         return function ($builder, $operator, $count, ?string $morphable = null, string $boolean = 'and', bool $isNested = false) {
-            $query = JoinsHelper::getBaseQuery($builder);
-            JoinsHelper::ensureValidComparison($query, $operator, $boolean);
+            JoinsHelper::ensureValidComparison($builder, $operator, $boolean);
 
             if (is_null($builder->getSelect())) {
                 $builder->select(sprintf('%s.*', JoinsHelper::getMainTableOrAlias($builder)));
@@ -572,9 +571,11 @@ class RelationshipsExtraMethods
             $model = JoinsHelper::make($this->getModel())->getRelatedModel($this, $morphable);
 
             // The last join is the related table, or the pivot table with onlyPivot(). Its alias can be different from the table name.
-            // A query that joined the table in another way has the table name.
+            // Without a power join of that table, the key has the table name of the model and all the rows are counted.
+            $query = JoinsHelper::getBaseQuery($builder);
             $join = Arr::last($query->joins ?? []);
-            $isPowerJoin = $join instanceof PowerJoinClause;
+            $isPowerJoin = $join instanceof PowerJoinClause
+                && $join->tableName === (string) ($join->onlyPivot && $this instanceof BelongsToMany ? $this->getTable() : $model->getTable());
             $key = $query->getGrammar()->wrap($isPowerJoin
                 ? ($join->alias ?? $join->tableName).'.'.($join->onlyPivot ? $this->getRelatedPivotKeyName() : $model->getKeyName())
                 : $model->getQualifiedKeyName());

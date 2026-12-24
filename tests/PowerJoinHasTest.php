@@ -454,6 +454,11 @@ class PowerJoinHasTest extends TestCase
             $this->assertEquals([$user2->id], $query->get()->pluck('id')->all());
         }
 
+        // A plain join can repeat the related rows, and each one counts.
+        $query = User::query()->select('users.id')->join('posts', 'posts.user_id', '=', 'users.id')->join('comments', 'comments.post_id', '=', 'posts.id')->groupBy('users.id');
+        (new User())->posts()->performHavingForEloquentPowerJoins($query, '=', 2);
+        $this->assertEquals([$user2->id], $query->get()->modelKeys());
+
         // Without a join, and with a relationship as the query.
         $query = Post::query()->select('posts.user_id')->groupBy('posts.user_id');
         (new User())->posts()->performHavingForEloquentPowerJoins($query, '>=', 2);
@@ -462,6 +467,11 @@ class PowerJoinHasTest extends TestCase
         $query = $user2->posts()->select('posts.id')->joinRelationship('comments')->groupBy('posts.id');
         (new Post())->comments()->performHavingForEloquentPowerJoins($query, '>=', 2);
         $this->assertEquals([$post2->id], $query->get()->modelKeys());
+
+        // The last power join is another table than the counted one.
+        $query = Post::query()->select('posts.id')->leftJoinRelationship('comments')->groupBy('posts.id');
+        (new User())->posts()->performHavingForEloquentPowerJoins($query, '>=', 1);
+        $this->assertEquals(Post::query()->pluck('id')->all(), $query->get()->modelKeys());
     }
 
     /** @test */

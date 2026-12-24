@@ -337,8 +337,10 @@ class JoinsHelper
     /**
      * The operator and the boolean of powerJoinHas() are added to the query as raw SQL, so only known ones are accepted.
      */
-    public static function ensureValidComparison(QueryBuilder $query, string $operator, string $boolean): void
+    public static function ensureValidComparison(Builder|Relation|QueryBuilder $builder, string $operator, string $boolean): void
     {
+        $query = static::getBaseQuery($builder);
+
         if (!in_array(strtolower($operator), [...$query->operators, ...$query->getGrammar()->getOperators()], true)) {
             throw new InvalidArgumentException("The operator [{$operator}] is not supported.");
         }

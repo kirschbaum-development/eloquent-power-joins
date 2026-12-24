@@ -568,16 +568,25 @@ class RelationshipsExtraMethods
                 $builder->select(sprintf('%s.*', JoinsHelper::getMainTableOrAlias($builder)));
             }
 
-            // The last join is the related table, or the pivot table with onlyPivot(). Its alias can be different from the table name.
-            $join = Arr::last($builder->getQuery()->joins);
-            $model = JoinsHelper::make($builder->getModel())->getRelatedModel($this, $morphable);
-            $key = $builder->getQuery()->getGrammar()->wrap(($join->alias ?? $join->tableName).'.'.($join->onlyPivot ? $this->getRelatedPivotKeyName() : $model->getKeyName()));
+            $model = JoinsHelper::make($this->getModel())->getRelatedModel($this, $morphable);
+
+            // The last join can be the related table, or the pivot table with onlyPivot(). Its alias can be different from the table name.
+            // A callback can change the table of the model, so the same model is the related table too.
+            // Without a power join of the related table, the key has the table name of the model and all the rows are counted.
+            $query = JoinsHelper::getBaseQuery($builder);
+            $join = Arr::last($query->joins ?? []);
+            $isRelatedPowerJoin = $join instanceof PowerJoinClause && ($join->onlyPivot
+                ? $this instanceof BelongsToMany && $join->tableName === $this->getTable()
+                : $join->getModel() === $model || $join->tableName === (string) $model->getTable());
+            $key = $query->getGrammar()->wrap($isRelatedPowerJoin
+                ? ($join->alias ?? $join->tableName).'.'.($join->onlyPivot ? $this->getRelatedPivotKeyName() : $model->getKeyName())
+                : $model->getQualifiedKeyName());
 
             // Other joins repeat the related rows, so they are counted with distinct. An existence check doesn't need that,
             // and is faster without it. A pivot table, an intermediate table or a join in the callback can repeat a related
             // row too, and has() counts each of those. A nested relationship counts the rows of all the parents.
             $isExistenceCheck = in_array($operator, ['>=', '<'], true) && $count === 1;
-            $canRepeatRows = $isNested || $this instanceof BelongsToMany || $this instanceof HasOneOrManyThrough || !empty($join->joins);
+            $canRepeatRows = !$isRelatedPowerJoin || $isNested || $this instanceof BelongsToMany || $this instanceof HasOneOrManyThrough || !empty($join->joins);
             $countSql = sprintf($isExistenceCheck || $canRepeatRows ? 'count(%s)' : 'count(distinct %s)', $key);
 
             $builder

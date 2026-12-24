@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasOneOrManyThrough;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -324,12 +325,21 @@ class JoinsHelper
         return $relation instanceof MorphTo && $morphable ? new $morphable() : $relation->getModel();
     }
 
+    public static function getBaseQuery(Builder|Relation|QueryBuilder $query): QueryBuilder
+    {
+        return match (true) {
+            $query instanceof Relation => $query->getBaseQuery(),
+            $query instanceof Builder => $query->getQuery(),
+            default => $query,
+        };
+    }
+
     /**
      * The operator and the boolean of powerJoinHas() are added to the query as raw SQL, so only known ones are accepted.
      */
-    public static function ensureValidComparison(Builder $builder, string $operator, string $boolean): void
+    public static function ensureValidComparison(Builder|Relation|QueryBuilder $builder, string $operator, string $boolean): void
     {
-        $query = $builder->getQuery();
+        $query = static::getBaseQuery($builder);
 
         if (!in_array(strtolower($operator), [...$query->operators, ...$query->getGrammar()->getOperators()], true)) {
             throw new InvalidArgumentException("The operator [{$operator}] is not supported.");

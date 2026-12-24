@@ -468,6 +468,11 @@ class PowerJoinHasTest extends TestCase
         (new Post())->comments()->performHavingForEloquentPowerJoins($query, '>=', 2);
         $this->assertEquals([$post2->id], $query->get()->modelKeys());
 
+        // powerJoin() doesn't need a model.
+        $query = User::query()->select('users.id')->powerJoin('posts', fn ($join) => $join->as('p')->on('p.user_id', '=', 'users.id'))->groupBy('users.id');
+        (new User())->posts()->performHavingForEloquentPowerJoins($query, '>=', 2);
+        $this->assertEquals([$user2->id], $query->get()->modelKeys());
+
         // The last power join is another table than the counted one.
         $query = Post::query()->select('posts.id')->leftJoinRelationship('comments')->groupBy('posts.id');
         (new User())->posts()->performHavingForEloquentPowerJoins($query, '>=', 1);

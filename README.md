@@ -270,6 +270,8 @@ User::powerJoinWhereHas('posts', function ($join) {
 User::powerJoinDoesntHave('posts');
 ```
 
+`powerJoinHas` and `powerJoinWhereHas` accept the operators of Laravel's query builder. Any other operator throws an `InvalidArgumentException`.
+
 When using the `powerJoinWhereHas` method with relationships that involves more than 1 table (One to Many, Many to Many, etc.), use the array syntax to pass the callback:
 
 ```php
@@ -313,6 +315,14 @@ Post::orderByPowerJoinsSum('comments.votes');
 Post::orderByPowerJoinsMin('comments.votes');
 Post::orderByPowerJoinsMax('comments.votes');
 ```
+
+For another aggregation, pass the name of the function to `orderByPowerJoins`. It can include a schema (`my_schema.my_function`). A name starts with a letter or underscore and has only letters, digits and underscores. An empty value means no aggregation. Anything else, such as an SQL expression, throws an `InvalidArgumentException`.
+
+```php
+Post::orderByPowerJoins('comments.votes', 'desc', 'STDDEV');
+```
+
+Sorting by an aggregation needs the name of a column. A JSON path, such as `comments.meta->votes`, throws an `InvalidArgumentException`.
 
 In case you want to use left joins in sorting, you also can:
 

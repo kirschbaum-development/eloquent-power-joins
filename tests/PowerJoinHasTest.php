@@ -2,6 +2,8 @@
 
 namespace Kirschbaum\PowerJoins\Tests;
 
+use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
 use Kirschbaum\PowerJoins\Tests\Models\Post;
 use Kirschbaum\PowerJoins\Tests\Models\User;
 use Kirschbaum\PowerJoins\Tests\Models\Group;
@@ -199,5 +201,51 @@ class PowerJoinHasTest extends TestCase
 
         $this->assertCount(1, $userImagesQueried);
         $this->assertTrue($userImage->is($userImagesQueried->sole()));
+    }
+
+    /** @test */
+    public function test_perform_having_accepts_a_query_builder_and_a_relationship()
+    {
+        [$user1, $user2] = factory(User::class, 2)->create();
+        factory(Post::class)->create(['user_id' => $user1->id]);
+        [, $post2] = factory(Post::class, 2)->create(['user_id' => $user2->id]);
+        factory(Comment::class, 2)->create(['post_id' => $post2->id]);
+
+        $query = DB::table('users')->select('users.id')->join('posts', 'posts.user_id', '=', 'users.id')->groupBy('users.id');
+        (new User)->posts()->performHavingForEloquentPowerJoins($query, '>=', 2);
+
+        $this->assertEquals([$user2->id], $query->get()->pluck('id')->all());
+
+        $query = $user2->posts()->select('posts.id')->leftJoin('comments', 'comments.post_id', '=', 'posts.id')->groupBy('posts.id');
+        (new Post)->comments()->performHavingForEloquentPowerJoins($query, '>=', 2);
+
+        $this->assertEquals([$post2->id], $query->get()->modelKeys());
+    }
+
+    /** @test */
+    public function test_power_join_has_rejects_raw_sql_as_the_operator()
+    {
+        $operator = '>= 0 or 1 =';
+
+        foreach ([
+            fn ($query) => $query->powerJoinHas('comments', $operator, 1),
+            fn ($query) => $query->powerJoinHas('comments.post', $operator, 1),
+            fn ($query) => $query->powerJoinWhereHas('comments', null, $operator, 1),
+            fn ($query) => $query->hasNestedUsingJoins('comments.post', $operator, 1),
+            fn ($query) => (new User)->comments()->performHavingForEloquentPowerJoins($query, $operator, 1),
+        ] as $callback) {
+            $query = User::query();
+            $sql = $query->toSql();
+
+            try {
+                $callback($query);
+                $this->fail('The raw SQL was accepted.');
+            } catch (InvalidArgumentException $exception) {
+                $this->assertSame('The operator [>= 0 or 1 =] is not supported.', $exception->getMessage());
+            }
+
+            // The query can still be used.
+            $this->assertSame($sql, $query->toSql());
+        }
     }
 }

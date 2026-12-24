@@ -5,6 +5,7 @@ namespace Kirschbaum\PowerJoins\Mixins;
 use Illuminate\Database\Eloquent\Model;
 use Stringable;
 use Illuminate\Support\Str;
+use Kirschbaum\PowerJoins\JoinsHelper;
 use Kirschbaum\PowerJoins\StaticCache;
 use Kirschbaum\PowerJoins\PowerJoinClause;
 use Kirschbaum\PowerJoins\Tests\Models\Post;
@@ -393,6 +394,8 @@ class RelationshipsExtraMethods
     public function performHavingForEloquentPowerJoins()
     {
         return function ($builder, $operator, $count, string $morphable = null) {
+            JoinsHelper::ensureValidOperator($builder, $operator);
+
             if ($morphable) {
                 $modelInstance = new $morphable;
 
@@ -498,7 +501,7 @@ class RelationshipsExtraMethods
     public function shouldNotApplyExtraCondition()
     {
         return function ($condition) {
-            if (isset($condition['column']) && Str::endsWith($condition['column'], '.')) {
+            if (isset($condition['column']) && ($condition['column'] === '' || Str::endsWith($condition['column'], '.'))) {
                 return true;
             }
 

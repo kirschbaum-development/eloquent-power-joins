@@ -11,6 +11,7 @@ use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Database\Query\Expression;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use Kirschbaum\PowerJoins\JoinsHelper;
 use Kirschbaum\PowerJoins\PowerJoinClause;
 use Kirschbaum\PowerJoins\StaticCache;
@@ -345,6 +346,17 @@ class JoinRelationship
     public function orderByPowerJoins(): Closure
     {
         return function ($sort, $direction = 'asc', $aggregation = null, $joinType = 'join', $aliases = null) {
+            // The name of the function is added to the query as it is. An empty value means no aggregation.
+            if ($aggregation && ! preg_match('/^[a-z_]\w*(\.[a-z_]\w*)?$/iD', $aggregation)) {
+                throw new InvalidArgumentException("The aggregation [{$aggregation}] is not supported. Use the name of a function, such as 'SUM'.");
+            }
+
+            // Laravel 8 to 11 don't escape the quotes in a JSON path on PostgreSQL. The path can have dots, so this is checked before the split.
+            $sortColumn = is_array($sort) ? $sort[1] : $sort;
+            if ($aggregation && Str::contains($sortColumn, '->')) {
+                throw new InvalidArgumentException("The column [{$sortColumn}] is not supported. An aggregation can't sort by a JSON path.");
+            }
+
             if (is_array($sort)) {
                 $relationships = explode('.', $sort[0]);
                 $column = $sort[1];
@@ -382,24 +394,28 @@ class JoinRelationship
             }
 
             if ($aggregation) {
+                $grammar = $this->getQuery()->getGrammar();
+
                 $aliasName = sprintf(
                     '%s_%s_%s',
                     $table,
                     $column,
-                    $aggregation
+                    Str::replace('.', '_', $aggregation)
                 );
+
+                // Without quotes PostgreSQL returns the name in lowercase, so only the names that need quotes have them.
+                $aliasName = preg_match('/^[a-z_]\w*$/iD', $aliasName) ? $aliasName : $grammar->wrap($aliasName);
 
                 $this->selectRaw(
                     sprintf(
-                        '%s(%s.%s) as %s',
+                        '%s(%s) as %s',
                         $aggregation,
-                        $table,
-                        $column,
+                        $grammar->wrap("{$table}.{$column}"),
                         $aliasName
                     )
                 )
                     ->groupBy(sprintf('%s.%s', $this->getModel()->getTable(), $this->getModel()->getKeyName()))
-                    ->orderBy(DB::raw(sprintf('%s', $aliasName)), $direction);
+                    ->orderBy(DB::raw($aliasName), $direction);
             } else {
                 if ($column instanceof Expression) {
                     $this->orderBy($column, $direction);
@@ -512,6 +528,9 @@ class JoinRelationship
     public function powerJoinHas(): Closure
     {
         return function ($relation, $operator = '>=', $count = 1, $boolean = 'and', Closure|array $callback = null, string $morphable = null): static {
+            // This has to be checked before the query changes.
+            JoinsHelper::ensureValidOperator($this, $operator);
+
             if (is_null($this->getSelect())) {
                 $this->select(sprintf('%s.*', $this->getModel()->getTable()));
             }
@@ -538,6 +557,8 @@ class JoinRelationship
     public function hasNestedUsingJoins(): Closure
     {
         return function ($relations, $operator = '>=', $count = 1, $boolean = 'and', Closure|array $callback = null): static {
+            JoinsHelper::ensureValidOperator($this, $operator);
+
             $relations = explode('.', $relations);
 
             /** @var Relation */

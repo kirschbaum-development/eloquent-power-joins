@@ -562,22 +562,28 @@ class RelationshipsExtraMethods
     public function performHavingForEloquentPowerJoins()
     {
         return function ($builder, $operator, $count, ?string $morphable = null, string $boolean = 'and', bool $isNested = false) {
-            JoinsHelper::ensureValidComparison($builder, $operator, $boolean);
+            $query = JoinsHelper::getBaseQuery($builder);
+            JoinsHelper::ensureValidComparison($query, $operator, $boolean);
 
             if (is_null($builder->getSelect())) {
                 $builder->select(sprintf('%s.*', JoinsHelper::getMainTableOrAlias($builder)));
             }
 
+            $model = JoinsHelper::make($this->getModel())->getRelatedModel($this, $morphable);
+
             // The last join is the related table, or the pivot table with onlyPivot(). Its alias can be different from the table name.
-            $join = Arr::last($builder->getQuery()->joins);
-            $model = JoinsHelper::make($builder->getModel())->getRelatedModel($this, $morphable);
-            $key = $builder->getQuery()->getGrammar()->wrap(($join->alias ?? $join->tableName).'.'.($join->onlyPivot ? $this->getRelatedPivotKeyName() : $model->getKeyName()));
+            // A query that joined the table in another way has the table name.
+            $join = Arr::last($query->joins ?? []);
+            $isPowerJoin = $join instanceof PowerJoinClause;
+            $key = $query->getGrammar()->wrap($isPowerJoin
+                ? ($join->alias ?? $join->tableName).'.'.($join->onlyPivot ? $this->getRelatedPivotKeyName() : $model->getKeyName())
+                : $model->getQualifiedKeyName());
 
             // Other joins repeat the related rows, so they are counted with distinct. An existence check doesn't need that,
             // and is faster without it. A pivot table, an intermediate table or a join in the callback can repeat a related
             // row too, and has() counts each of those. A nested relationship counts the rows of all the parents.
             $isExistenceCheck = in_array($operator, ['>=', '<'], true) && $count === 1;
-            $canRepeatRows = $isNested || $this instanceof BelongsToMany || $this instanceof HasOneOrManyThrough || !empty($join->joins);
+            $canRepeatRows = !$isPowerJoin || $isNested || $this instanceof BelongsToMany || $this instanceof HasOneOrManyThrough || !empty($join->joins);
             $countSql = sprintf($isExistenceCheck || $canRepeatRows ? 'count(%s)' : 'count(distinct %s)', $key);
 
             $builder

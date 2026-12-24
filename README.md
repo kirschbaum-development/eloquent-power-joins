@@ -322,6 +322,8 @@ For another aggregation, pass the name of the function to `orderByPowerJoins`. I
 Post::orderByPowerJoins('comments.votes', 'desc', 'STDDEV');
 ```
 
+Sorting by an aggregation needs the name of a column. A JSON path, such as `comments.meta->votes`, throws an `InvalidArgumentException`.
+
 In case you want to use left joins in sorting, you also can:
 
 ```php

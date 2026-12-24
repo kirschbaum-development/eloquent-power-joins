@@ -361,6 +361,11 @@ class JoinRelationship
                 $latestRelationshipName = $relationships[count($relationships) - 1];
             }
 
+            // Laravel 8 to 11 don't escape the quotes in a JSON path on PostgreSQL.
+            if ($aggregation && Str::contains($column, '->')) {
+                throw new InvalidArgumentException("The column [{$column}] is not supported. An aggregation can't sort by a JSON path.");
+            }
+
             $this->joinRelationship(implode('.', $relationships), $aliases, $joinType);
 
             $latestRelationshipModel = array_reduce($relationships, function ($model, $relationshipName) {

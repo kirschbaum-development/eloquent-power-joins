@@ -247,6 +247,24 @@ class OrderByTest extends TestCase
     }
 
     /** @test */
+    public function test_order_by_aggregation_rejects_a_json_path()
+    {
+        foreach (["posts.id->x'), (select 1", ['posts', "id->x'), (select 1"]] as $sort) {
+            $query = User::query();
+            $sql = $query->toSql();
+
+            try {
+                $query->orderByPowerJoinsCount($sort);
+                $this->fail('The JSON path was accepted.');
+            } catch (InvalidArgumentException $exception) {
+                $this->assertStringContainsString("An aggregation can't sort by a JSON path.", $exception->getMessage());
+            }
+
+            $this->assertSame($sql, $query->toSql());
+        }
+    }
+
+    /** @test */
     public function test_order_by_aggregation_quotes_the_column()
     {
         $this->assertStringContainsString('COUNT("posts"."id), (select 1")', User::orderByPowerJoinsCount('posts.id), (select 1')->toSql());

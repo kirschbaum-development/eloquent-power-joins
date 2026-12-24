@@ -440,7 +440,7 @@ class PowerJoinHasTest extends TestCase
     }
 
     /** @test */
-    public function test_perform_having_accepts_queries_without_a_power_join()
+    public function test_perform_having_counts_the_related_table()
     {
         [$user1, $user2] = factory(User::class, 2)->create();
         factory(Post::class)->create(['user_id' => $user1->id]);
@@ -468,15 +468,32 @@ class PowerJoinHasTest extends TestCase
         (new Post())->comments()->performHavingForEloquentPowerJoins($query, '>=', 2);
         $this->assertEquals([$post2->id], $query->get()->modelKeys());
 
-        // powerJoin() doesn't need a model.
-        $query = User::query()->select('users.id')->powerJoin('posts', fn ($join) => $join->as('p')->on('p.user_id', '=', 'users.id'))->groupBy('users.id');
-        (new User())->posts()->performHavingForEloquentPowerJoins($query, '>=', 2);
+        // Another join repeats the related rows, but each one counts once. powerJoin() doesn't need a model, and another model can have the same table.
+        $repeated = fn () => User::query()->select('users.id')->join('posts as repeated', 'repeated.user_id', '=', 'users.id')->groupBy('users.id');
+        foreach ([(new User())->posts(), (new User())->hasMany((new class extends Post {})::class, 'user_id')] as $relation) {
+            foreach ([
+                $repeated()->powerJoin('posts', fn ($join) => $join->as('p')->on('p.user_id', '=', 'users.id')),
+                $repeated()->joinRelationship('posts', 'p'),
+            ] as $query) {
+                $relation->performHavingForEloquentPowerJoins($query, '=', 2);
+                $this->assertEquals([$user2->id], $query->get()->modelKeys());
+            }
+        }
+
+        // A callback can change the table of the model.
+        $query = $repeated()->powerJoinHas('posts', '=', 2, callback: fn ($join) => $join->getModel()?->setTable('renamed'));
+        $this->assertEquals([$user2->id], $query->get()->modelKeys());
+
+        // The same model with another table is another table.
+        $query = User::query()->select('users.id')->join('posts', 'posts.user_id', '=', 'users.id')->groupBy('users.id')
+            ->leftPowerJoin('comments', fn ($join) => $join->on('comments.id', '=', 'users.id')->whereRaw('1 = 0'), (new Post())->setTable('comments'));
+        (new User())->posts()->performHavingForEloquentPowerJoins($query, '=', 2);
         $this->assertEquals([$user2->id], $query->get()->modelKeys());
 
         // The last power join is another table than the counted one.
         $query = Post::query()->select('posts.id')->leftJoinRelationship('comments')->groupBy('posts.id');
         (new User())->posts()->performHavingForEloquentPowerJoins($query, '>=', 1);
-        $this->assertEquals(Post::query()->pluck('id')->all(), $query->get()->modelKeys());
+        $this->assertEqualsCanonicalizing(Post::query()->pluck('id')->all(), $query->get()->modelKeys());
     }
 
     /** @test */
